@@ -1,9 +1,12 @@
+import html
 import os
 import re
 import logging
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
+from urllib.parse import urlparse
 
+import yaml
 from playwright.sync_api import sync_playwright
 
 from src.utils.text_norm import normalize_tr
@@ -14,156 +17,21 @@ logger = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 CATALOG_PDF_DIR = PROJECT_ROOT / "cv_suite" / "Humanized_CV" / "pdf"
 GENERATED_PDF_DIR = PROJECT_ROOT / "cv_suite" / "generated"
+DEFAULT_PROFILE_PATH = PROJECT_ROOT / "cv_profile.yaml"
+EXAMPLE_PROFILE_PATH = PROJECT_ROOT / "cv_profile.example.yaml"
 
-# Ensure directories exist
-GENERATED_PDF_DIR.mkdir(parents=True, exist_ok=True)
+# Windows reserved filenames
+_WINDOWS_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+}
 
-# Master Project Pool (11 Genuine Projects from master_profile.md)
-MASTER_PROJECTS = [
-    {
-        "id": "aegis_forge",
-        "title": "Aegis Forge: Tactical Terraforming Multiplayer Shooter",
-        "link": "https://github.com/taylan1477",
-        "tech": "Unity, C#, DOTS, Job System, Burst Compiler, NativeArray, FishNet, Linux Headless",
-        "categories": ["gamedev", "simulation", "systems", "csharp", "multiplayer", "backend"],
-        "keywords": ["unity", "c#", "dots", "burst", "job system", "multiplayer", "fishnet", "networking", "game", "simulation", "physics", "linux"],
-        "bullets": [
-            "Engineered a real-time multiplayer combat simulation where players reshape dynamic terrain meshes synchronously.",
-            "Accelerated height deformation across 10,000+ tiles using Unity C# Job System and Burst Compiler for sub-millisecond execution.",
-            "Built a deterministic event-based replication model with FishNet hosted on a headless Linux dedicated server."
-        ]
-    },
-    {
-        "id": "mass_video_cutter",
-        "title": "MassVideoCutter: Desktop Video Trimming & Media Suite",
-        "link": "https://github.com/taylan1477/MassVCutter",
-        "tech": "Java 23, JavaFX 23, Spring Boot 4, PostgreSQL 15, FFmpeg, Multi-threading",
-        "categories": ["software", "backend", "desktop", "java", "media"],
-        "keywords": ["java", "javafx", "spring boot", "spring", "postgresql", "sql", "ffmpeg", "multithreading", "desktop", "backend", "rest api"],
-        "bullets": [
-            "Built a high-performance JavaFX desktop tool that batch-trims intros and outros from large media libraries using FFmpeg CLI.",
-            "Developed an audio volume detector using FFmpeg astats filters to automatically pinpoint recurring musical themes.",
-            "Designed trimming pipelines with Facade and Strategy patterns and integrated a Spring Boot 4 REST API with PostgreSQL."
-        ]
-    },
-    {
-        "id": "cinenode",
-        "title": "CineNode: 4K Home Media Server & Autonomous Bot",
-        "link": "https://github.com/taylan1477",
-        "tech": "Python, Docker, Telegram Bot API, Plex, Radarr, Prowlarr, Linux",
-        "categories": ["systems", "devops", "automation", "python", "backend"],
-        "keywords": ["python", "docker", "linux", "plex", "devops", "automation", "bot", "microservices", "networking", "sre"],
-        "bullets": [
-            "Configured a self-hosted containerized media infrastructure running Plex, qBittorrent, Radarr, and Prowlarr in Docker.",
-            "Enforced a strict Direct Play policy to eliminate CPU-heavy transcoding spikes during concurrent 4K media streams.",
-            "Created an asynchronous Python Telegram bot with automated health checks, real-time speed monitoring, and disk auto-cleanup."
-        ]
-    },
-    {
-        "id": "job_radar",
-        "title": "Job-Radar: Autonomous Job Mining & Candidate Match Engine",
-        "link": "https://github.com/taylan1477/Job-Radar",
-        "tech": "Python, Playwright, Pydantic, Scikit-learn, Google Sheets API, LLM",
-        "categories": ["automation", "ai", "python", "scraping", "data"],
-        "keywords": ["python", "playwright", "scraping", "selenium", "nlp", "scikit-learn", "pydantic", "automation", "sheets", "data pipeline"],
-        "bullets": [
-            "Built an enterprise web scraper using Playwright to extract dynamic job postings from SPAs while evading anti-bot detection.",
-            "Implemented an NLP text-matching engine with TF-IDF vectorization and cosine similarity to rank opportunities against candidate profiles.",
-            "Automated ETL pipelines with Pydantic schema validation, cloud Google Sheets synchronization, and headless PDF generation."
-        ]
-    },
-    {
-        "id": "voice_os",
-        "title": "VoiceOS (Jarvis): Local Offline AI Desktop Assistant",
-        "link": "https://github.com/taylan1477",
-        "tech": "Python, Ollama (Qwen 2.5 / LLaVA), Faster-Whisper, Win32 IPC, Graphify",
-        "categories": ["ai", "python", "desktop", "systems", "automation"],
-        "keywords": ["ai", "llm", "ollama", "whisper", "speech", "vision", "python", "ipc", "desktop", "offline", "edge ai"],
-        "bullets": [
-            "Built a 100% offline, privacy-first desktop voice agent running quantized local LLMs (Qwen 2.5 and LLaVA) directly on GPU.",
-            "Engineered a low-latency speech loop combining Faster-Whisper (INT8) with an interruptible TTS engine supporting instant barge-in.",
-            "Automated native Windows desktop operations through Win32 IPC and mapped module dependencies with AST graph analysis."
-        ]
-    },
-    {
-        "id": "agent_swarm",
-        "title": "AgentSwarm: Multi-Agent Autonomous Development Cockpit",
-        "link": "https://github.com/taylan1477",
-        "tech": "Gemini 3.1 Pro, WSL2 (Ubuntu), Docker, PostgreSQL, MCP, AHK v2",
-        "categories": ["ai", "devops", "systems", "backend", "automation"],
-        "keywords": ["agent", "multi-agent", "mcp", "docker", "postgresql", "linux", "wsl", "gemini", "ai platform", "automation"],
-        "bullets": [
-            "Orchestrated autonomous multi-agent CLI workers in WSL2 supervised by Gemini 3.1 Pro inside JetBrains IDE cockpit.",
-            "Developed a custom Python Model Context Protocol (MCP) server backed by PostgreSQL for chronological inter-agent memory sync.",
-            "Created low-latency prompt injection and automation bridges between Windows host and Linux guests using AutoHotkey v2."
-        ]
-    },
-    {
-        "id": "kidney_segmentation",
-        "title": "Kidney CT Segmentation: Classical CV vs Deep Learning",
-        "link": "https://github.com/taylan1477",
-        "tech": "Python, PyTorch, OpenCV, ScaleNorm-UNet, BRISQUE Filter, AMOS Dataset",
-        "categories": ["ai", "vision", "python", "research", "data"],
-        "keywords": ["computer vision", "opencv", "pytorch", "deep learning", "unet", "segmentation", "image processing", "ai"],
-        "bullets": [
-            "Benchmarked classical feature extractors (SIFT, HOG, CoHOG, LBP) against ScaleNorm-UNet on clinical abdominal CT scans.",
-            "Integrated a BRISQUE no-reference image quality evaluator to automatically filter noisy, low-contrast axial slices.",
-            "Trained pixel-level deep learning segmentation models optimized with Dice Loss and IoU metrics for accurate boundary extraction."
-        ]
-    },
-    {
-        "id": "fitconnect",
-        "title": "FitConnect: Trainer-Client Ecosystem & Live Workout App",
-        "link": "https://github.com/taylan1477",
-        "tech": "React Native (Expo), TypeScript, Supabase (PostgreSQL), Deno Edge Functions",
-        "categories": ["mobile", "fullstack", "software", "typescript", "backend"],
-        "keywords": ["react native", "expo", "typescript", "mobile", "ios", "android", "supabase", "postgresql", "fullstack", "edge functions"],
-        "bullets": [
-            "Engineered a cross-platform mobile application for personal trainers and fitness clients using React Native and TypeScript.",
-            "Configured Supabase PostgreSQL with granular Row Level Security (RLS) policies isolating multi-tenant gym roles.",
-            "Implemented dynamic timestamped QR verification to authenticate in-person training sessions and decrement client credits in real time."
-        ]
-    },
-    {
-        "id": "evolucat",
-        "title": "EvoluCat: 2D Metroidvania Platform Game",
-        "link": "https://github.com/taylan1477",
-        "tech": "Unity 2D, C#, Finite State Machines, Physics2D, JSON Serialization",
-        "categories": ["gamedev", "csharp", "desktop"],
-        "keywords": ["unity", "c#", "gamedev", "2d", "physics", "state machine", "gameplay", "animation"],
-        "bullets": [
-            "Architected responsive 2D player mechanics, wall jumps, and telekinesis puzzles using a clean hierarchical Finite State Machine.",
-            "Built an encrypted multi-slot save/load persistence layer that safely serializes unlocked player skills, inventory, and room transitions."
-        ]
-    },
-    {
-        "id": "soloidle",
-        "title": "SoloIdle: Educational Campus Management & Idle Game",
-        "link": "https://github.com/taylan1477/SoloIdle",
-        "tech": "Unity 2D, C#, ScriptableObjects, Asynchronous REST API, Android/iOS",
-        "categories": ["gamedev", "mobile", "csharp"],
-        "keywords": ["unity", "c#", "mobile", "gamedev", "scriptableobjects", "rest api", "idle", "edtech"],
-        "bullets": [
-            "Developed an incremental idle simulation loop tying campus revenue multipliers to academic quiz answer accuracy.",
-            "Leveraged ScriptableObject architectures to decouple faculty research trees, multipliers, and upgrade balancing from code."
-        ]
-    },
-    {
-        "id": "muzik_manager",
-        "title": "MuzikManager: Studio 48kHz Opus Audio Pipeline",
-        "link": "https://github.com/taylan1477",
-        "tech": "Python, FFmpeg, Opus Codec, Streaming REST APIs, Mutagen",
-        "categories": ["software", "media", "python", "automation"],
-        "keywords": ["python", "ffmpeg", "audio", "opus", "rest api", "automation", "multimedia"],
-        "bullets": [
-            "Engineered a batch conversion pipeline processing 1,600+ tracks to studio standard 48 kHz stereo 192 kbps Opus format.",
-            "Normalized audio loudness to broadcast standard -14 dB LUFS using FFmpeg volumedetect and dynamic filtering.",
-            "Automated high-resolution album artwork fetching and VorbisComment metadata tagging via streaming REST APIs."
-        ]
-    }
-]
+# Projects are loaded dynamically from cv_profile.yaml (fallback: cv_profile.example.yaml).
+# Kept as an empty list for backwards-compatible imports without storing PII in source code.
+MASTER_PROJECTS: List[Dict[str, Any]] = []
 
-# Candidate Core Known Skills (Single Source of Truth)
+# Generic technology lexicon (no PII)
 KNOWN_SKILLS = {
     "c#", "python", "java", "c++", "typescript", "javascript", "sql", "bash", "powershell",
     "unity", "unity 3d", "unity 2d", "dots", "burst compiler", "job system", "unreal engine", "fishnet", "physics",
@@ -182,22 +50,100 @@ POSITIONABLE_UNKNOWN_SKILLS = [
 ]
 
 
+def _safe_href(url: str) -> str:
+    """Yalnızca güvenli URL şemalarına (https, http, mailto) izin verir."""
+    if not url:
+        return ""
+    raw = str(url).strip()
+    if any(c in raw for c in ("\r", "\n", "\x00")):
+        return ""
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() in ("https", "http") and parsed.netloc:
+        return html.escape(raw, quote=True)
+    if parsed.scheme.lower() == "mailto" and parsed.path and "@" in parsed.path:
+        return html.escape(raw, quote=True)
+    return ""
+
+
+def _sanitize_filename_segment(value: str, fallback: str, max_len: int = 30) -> str:
+    """Dosya adı bileşenini katı ASCII karakter kümesine ve Windows kurallarına göre temizler."""
+    norm = normalize_tr(str(value or "")).strip()
+    cleaned = re.sub(r"[^A-Za-z0-9_-]", "_", norm)[:max_len].strip("_-")
+    if not cleaned or cleaned.upper() in _WINDOWS_RESERVED_NAMES:
+        return fallback
+    return cleaned
+
+
 class CVEngine:
     """
     Job Radar Dinamik CV Seçim ve İlana Özel JIT PDF Üretim Motoru.
-    
+
     İki Temel Mod Barındırır:
     - Mod 1 (Catalog Matcher): cv_suite/Humanized_CV/pdf/ altındaki 3 uzmanlaşmış
       İngilizce CV arasından role en uygun olanı seçer (0ms gecikme).
     - Mod 2 (JIT Tailored Generator): Skor >= 4.0 (VIP) veya LinkedIn dışı harici
-      ilanlar için master_profile.md ve 11 projeden beslenerek ilana özel A4 tek sayfa
+      ilanlar için cv_profile.yaml içindeki projelerden beslenerek ilana özel A4 tek sayfa
       ATS uyumlu PDF üretir (< 0.8s, Playwright Headless).
     """
 
-    def __init__(self, catalog_dir: Path = CATALOG_PDF_DIR, output_dir: Path = GENERATED_PDF_DIR):
-        self.catalog_dir = catalog_dir
-        self.output_dir = output_dir
+    def __init__(
+        self,
+        catalog_dir: Path = CATALOG_PDF_DIR,
+        output_dir: Path = GENERATED_PDF_DIR,
+        profile_path: Optional[Path] = None,
+    ):
+        self.catalog_dir = Path(catalog_dir)
+        self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
+        self.profile = self._load_profile(profile_path)
+        self.projects: List[Dict[str, Any]] = self._load_projects()
+        self.known_skills = self._load_known_skills()
+
+    def _load_profile(self, profile_path: Optional[Path]) -> Dict[str, Any]:
+        """Aday profilini cv_profile.yaml (yoksa cv_profile.example.yaml) üzerinden yükler."""
+        candidates: List[Path] = []
+        if profile_path is not None:
+            candidates.append(Path(profile_path))
+        else:
+            candidates.extend([DEFAULT_PROFILE_PATH, EXAMPLE_PROFILE_PATH])
+
+        for path in candidates:
+            if path.exists():
+                try:
+                    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        return data
+                except Exception as e:
+                    logger.warning(f"CV profili okunamadı ({path}): {e}")
+        return {}
+
+    def _load_projects(self) -> List[Dict[str, Any]]:
+        """Proje havuzunu profilden yükler."""
+        raw_projects = self.profile.get("projects")
+        if isinstance(raw_projects, list) and raw_projects:
+            return [p for p in raw_projects if isinstance(p, dict) and p.get("title")]
+        return list(MASTER_PROJECTS)
+
+    def _load_known_skills(self) -> set:
+        """Bilinen yetkinlikleri profilden ve genel sözlükten derler."""
+        skills = set()
+        raw_known = self.profile.get("known_skills")
+        if isinstance(raw_known, list) and raw_known:
+            for item in raw_known:
+                if isinstance(item, str) and item.strip():
+                    skills.add(item.strip().lower())
+        else:
+            skills.update(KNOWN_SKILLS)
+        return skills
+
+    def _candidate_prefix(self) -> str:
+        """Üretilen PDF dosya adı için aday adı önekini döndürür."""
+        full_name = str(self.profile.get("personal_info", {}).get("full_name", "") or "").strip()
+        if not full_name:
+            return "Candidate"
+        parts = full_name.split()
+        short = f"{parts[0]}_{parts[-1]}" if len(parts) >= 2 else parts[0]
+        return _sanitize_filename_segment(short, "Candidate", max_len=30)
 
     def resolve_cv_for_job(self, job: Dict[str, Any], force_mode: Optional[str] = None) -> Tuple[Path, str, str]:
         """
@@ -207,8 +153,14 @@ class CVEngine:
         Dönüş: (cv_dosya_yolu, mod_adı, gerekçe)
         """
         score = float(job.get("score") or 0.0)
-        link = str(job.get("link") or "").lower()
-        is_easy_apply = "linkedin.com" in link
+        link = str(job.get("link") or "").strip()
+        parsed_link = urlparse(link)
+        host = (parsed_link.hostname or "").lower()
+        is_easy_apply = (
+            parsed_link.scheme == "https"
+            and "@" not in parsed_link.netloc
+            and (host == "linkedin.com" or host.endswith(".linkedin.com"))
+        )
 
         # 1. Zorunlu mod kontrolü
         if force_mode == "catalog":
@@ -225,17 +177,27 @@ class CVEngine:
             return cv_path, "Mod 2 (İlana Özel Sıcak CV)", reason
         elif not is_easy_apply:
             cv_path = self.generate_tailored_cv(job)
-            reason = f"Harici İlan / İK E-Postası (Kolay Başvuru Değil) -> Özel JIT Derleme"
+            reason = "Harici İlan / İK E-Postası (Kolay Başvuru Değil) -> Özel JIT Derleme"
             return cv_path, "Mod 2 (İlana Özel Sıcak CV)", reason
         else:
             cv_path = self.match_catalog_cv(job)
             reason = f"Standart LinkedIn Easy Apply (Skor: {score:.1f} < 4.0) -> Hızlı Katalog Eşleme"
             return cv_path, "Mod 1 (Katalog Eşleme)", reason
 
+    def _find_catalog_pdf(self, keyword: str) -> Optional[Path]:
+        """Katalog klasöründe anahtar kelimeyi içeren ilk İngilizce PDF'i bulur."""
+        if not self.catalog_dir.exists():
+            return None
+        matches = sorted(
+            p for p in self.catalog_dir.glob("*.pdf")
+            if keyword.lower() in p.name.lower() and "_tr" not in p.name.lower()
+        )
+        return matches[0] if matches else None
+
     def match_catalog_cv(self, job: Dict[str, Any]) -> Path:
         """
         Mod 1: İlanın başlık, alan ve açıklama metnini analiz ederek
-        mevcut 3 İngilizce katalog CV'sinden en doğrusunu döndürür.
+        mevcut İngilizce katalog CV'lerinden en doğrusunu döndürür.
         """
         title = normalize_tr(job.get("title", "")).lower()
         field = normalize_tr(job.get("field", "")).lower()
@@ -244,48 +206,50 @@ class CVEngine:
 
         game_keywords = ["game", "oyun", "unity", "unreal", "simulation", "simulasyon", "physics", "gameplay", "3d", "2d", "shader", "gamedev"]
         ai_auto_keywords = ["ai", "yapay zeka", "machine learning", "derin ogrenme", "scraping", "kazima", "automation", "otomasyon", "bot", "crawler", "data engineer", "computer vision", "goruntulu"]
-        
+
         game_score = sum(full_text.count(k) for k in game_keywords)
         ai_score = sum(full_text.count(k) for k in ai_auto_keywords)
 
-        # Game & Sim
         if game_score > ai_score and game_score > 0:
-            target = self.catalog_dir / "Taylan_Ozdemir_Game_Simulation_CV.pdf"
-            if target.exists():
+            target = self._find_catalog_pdf("Game_Simulation")
+            if target:
                 return target
 
-        # Automation & AI
         if ai_score >= game_score and ai_score > 0:
-            target = self.catalog_dir / "Taylan_Ozdemir_Automation_AI_CV.pdf"
-            if target.exists():
+            target = self._find_catalog_pdf("Automation_AI")
+            if target:
                 return target
 
-        # Core Software & Systems (Default / Primary)
-        target = self.catalog_dir / "Taylan_Ozdemir_Software_Systems_CV.pdf"
-        if target.exists():
+        target = self._find_catalog_pdf("Software_Systems")
+        if target:
             return target
 
-        # Fallback to any existing PDF in catalog
-        for pdf_file in self.catalog_dir.glob("*.pdf"):
-            return pdf_file
+        if self.catalog_dir.exists():
+            for pdf_file in sorted(self.catalog_dir.glob("*.pdf")):
+                return pdf_file
 
         raise FileNotFoundError(f"Katalog CV klasöründe ({self.catalog_dir}) PDF bulunamadı.")
 
     def generate_tailored_cv(self, job: Dict[str, Any]) -> Path:
         """
-        Mod 2: İlandaki gereksinimleri analiz eder, master profile'dan en uygun 3 projeyi seçer,
+        Mod 2: İlandaki gereksinimleri analiz eder, profildeki en uygun 3 projeyi seçer,
         kontrollü yetkinlik konumlandırmasını uygular ve Playwright ile A4 tek sayfa PDF derler.
         """
-        job_title = job.get("title", "Software Engineer").strip()
-        company = job.get("company", "Company").strip()
-        desc = job.get("description", "")
-        field = job.get("field", "Software")
+        job_title = str(job.get("title", "Software Engineer") or "Software Engineer").strip()
+        company = str(job.get("company", "Company") or "Company").strip()
+        desc = str(job.get("description", "") or "")
+        field = str(job.get("field", "Software") or "Software")
 
-        # Dosya adı sanitizasyonu
-        safe_role = re.sub(r"[^\w\-_]", "_", job_title)[:30].strip("_")
-        safe_company = re.sub(r"[^\w\-_]", "_", company)[:25].strip("_")
-        output_filename = f"Taylan_Ozdemir_{safe_role}_{safe_company}.pdf"
-        output_path = self.output_dir / output_filename
+        # Katı dosya adı sanitizasyonu ve Path Traversal koruması
+        prefix = self._candidate_prefix()
+        safe_role = _sanitize_filename_segment(job_title, "Role", max_len=30)
+        safe_company = _sanitize_filename_segment(company, "Company", max_len=25)
+        output_filename = f"{prefix}_{safe_role}_{safe_company}.pdf"
+
+        resolved_dir = self.output_dir.resolve()
+        output_path = (resolved_dir / output_filename).resolve()
+        if not output_path.is_relative_to(resolved_dir):
+            raise ValueError(f"Güvenlik: Geçersiz çıktı dosya yolu tespit edildi: {output_filename}")
 
         # Eğer aynı ilan için daha önce üretildiyse tekrar üretme
         if output_path.exists() and output_path.stat().st_size > 1000:
@@ -294,17 +258,17 @@ class CVEngine:
 
         # 1. İlan metni analizi & Anahtar kelime tespiti
         norm_text = normalize_tr(f"{job_title} {field} {desc}").lower()
-        
-        # 2. Yetkinlik Konumlandırma (Kullanıcı Kuralı: Bilinen -> Proficient, Bilinmeyen -> Intermediate)
+
+        # 2. Yetkinlik Konumlandırma (Bilinen -> Proficient, Bilinmeyen -> Intermediate)
         proficient_skills, intermediate_skills = self._position_skills_for_job(norm_text)
 
-        # 3. 11 Projeden En Uygun 3 Projeyi Seç
+        # 3. En Uygun 3 Projeyi Seç
         selected_projects = self._select_top_projects(norm_text, field)
 
         # 4. Aday Unvanını İlana Göre Özelleştir
         headline_title = self._craft_candidate_title(job_title, field)
 
-        # 5. HTML İçeriğini Oluştur
+        # 5. HTML İçeriğini Oluştur (XSS/HTML Injection korumalı)
         html_content = self._render_cv_html(
             headline_title=headline_title,
             projects=selected_projects,
@@ -313,33 +277,33 @@ class CVEngine:
             field=field
         )
 
-        # 6. Playwright Headless ile PDF Derle (< 0.8s)
+        # 6. Playwright Headless ile PDF Derle (ağ izolasyonlu)
         self._compile_html_to_pdf(html_content, output_path)
 
         return output_path
 
     def _position_skills_for_job(self, norm_text: str) -> Tuple[List[str], List[str]]:
         """
-        Kullanıcı Yetkinlik Konumlandırma Kuralı:
+        Yetkinlik Konumlandırma Kuralı:
         - Adayın bildiği beceriler -> Proficient / Advanced
         - İlanın talep ettiği ancak adayın doğrudan listesinde olmayanlar -> Intermediate / Working Knowledge
         """
         matched_known = set()
-        for skill in KNOWN_SKILLS:
-            # Word boundary regex or simple check
+        for skill in self.known_skills:
             if re.search(r"\b" + re.escape(skill) + r"\b", norm_text):
                 matched_known.add(skill)
 
-        # Varsayılan temel yetkinliklerimizi daima ekle
-        core_defaults = {"c#", "python", "sql", "git", "docker", "oop"}
+        # Varsayılan temel yetkinlikler (yalnızca profilde bulunanlar veya genel çekirdek)
+        core_defaults = {"c#", "python", "sql", "git", "docker", "oop"} & self.known_skills
+        if not core_defaults:
+            core_defaults = set(sorted(self.known_skills)[:6])
         matched_known.update(core_defaults)
 
         matched_unknown = []
         for unk in POSITIONABLE_UNKNOWN_SKILLS:
-            if re.search(r"\b" + re.escape(unk) + r"\b", norm_text) and unk not in KNOWN_SKILLS:
+            if re.search(r"\b" + re.escape(unk) + r"\b", norm_text) and unk not in self.known_skills:
                 matched_unknown.append(unk)
 
-        # Formatlı isimler
         format_map = {
             "c#": "C#", "python": "Python", "java": "Java", "c++": "C++",
             "typescript": "TypeScript", "javascript": "JavaScript", "sql": "SQL (PostgreSQL, SQLite)",
@@ -361,34 +325,32 @@ class CVEngine:
         return proficient, intermediate
 
     def _select_top_projects(self, norm_text: str, field: str) -> List[Dict[str, Any]]:
-        """11 Proje arasından ilana en yüksek anahtar kelime eşleşmesine sahip 3 tanesini seçer."""
-        scored_projects = []
+        """Proje havuzundan ilana en yüksek anahtar kelime eşleşmesine sahip en fazla 3 tanesini seçer."""
+        if not self.projects:
+            return []
 
+        scored_projects = []
         field_norm = normalize_tr(field).lower()
 
-        for proj in MASTER_PROJECTS:
+        for proj in self.projects:
             score = 0
-            # Kategori uyumu
-            for cat in proj["categories"]:
-                if cat in field_norm or cat in norm_text:
+            for cat in proj.get("categories", []):
+                if str(cat).lower() in field_norm or str(cat).lower() in norm_text:
                     score += 3
 
-            # Anahtar kelime uyumu
-            for kw in proj["keywords"]:
-                if kw in norm_text:
+            for kw in proj.get("keywords", []):
+                kw_l = str(kw).lower()
+                if kw_l in norm_text:
                     score += 2
-                if kw in field_norm:
+                if kw_l in field_norm:
                     score += 4
 
             scored_projects.append((score, proj))
 
-        # Puana göre azalan sırala
         scored_projects.sort(key=lambda x: x[0], reverse=True)
-
         selected = [p for _, p in scored_projects[:3]]
-        # Eğer yeterli proje yoksa ilk 3'ü al
-        if len(selected) < 3:
-            selected = MASTER_PROJECTS[:3]
+        if len(selected) < 3 and len(self.projects) >= 3:
+            selected = self.projects[:3]
 
         return selected
 
@@ -412,50 +374,143 @@ class CVEngine:
         intermediate_skills: List[str],
         field: str
     ) -> str:
-        """Kusursuz A4 tek sayfa ATS uyumlu HTML şablonu oluşturur."""
-        
+        """A4 tek sayfa ATS uyumlu HTML şablonu oluşturur (tüm dinamik alanlar HTML-escaped)."""
+        esc = lambda v: html.escape(str(v or ""), quote=True)
+
+        pinfo = self.profile.get("personal_info", {})
+        full_name = esc(pinfo.get("full_name", "Candidate"))
+        city = esc(pinfo.get("city", ""))
+        country = esc(pinfo.get("country", ""))
+        location_line = ", ".join(x for x in (city, country) if x)
+        phone = esc(pinfo.get("phone", ""))
+        email_raw = str(pinfo.get("email", "") or "").strip()
+        email_esc = esc(email_raw)
+        linkedin_raw = str(pinfo.get("linkedin", "") or "").strip()
+        github_raw = str(pinfo.get("github", "") or "").strip()
+
+        contact_parts = []
+        if location_line:
+            contact_parts.append(location_line)
+        if phone:
+            contact_parts.append(phone)
+        if email_raw:
+            mail_href = _safe_href(f"mailto:{email_raw}")
+            contact_parts.append(f'<a href="{mail_href}">{email_esc}</a>' if mail_href else email_esc)
+        if linkedin_raw:
+            li_href = _safe_href(linkedin_raw)
+            li_label = esc(linkedin_raw.replace("https://", "").replace("http://", "").rstrip("/"))
+            if li_href:
+                contact_parts.append(f'<a href="{li_href}">{li_label}</a>')
+        if github_raw:
+            gh_href = _safe_href(github_raw)
+            gh_label = esc(github_raw.replace("https://", "").replace("http://", "").rstrip("/"))
+            if gh_href:
+                contact_parts.append(f'<a href="{gh_href}">{gh_label}</a>')
+        contact_bar_html = " <span>•</span> ".join(contact_parts)
+
         # Coursework uyarlaması
-        coursework = "Data Structures & Algorithms, Object-Oriented Software Engineering, Operating Systems, Computer Networks"
+        coursework_default = "Data Structures & Algorithms, Object-Oriented Software Engineering, Operating Systems, Computer Networks"
         if "ai" in field.lower() or "otomasyon" in field.lower():
-            coursework = "Computer Vision, Machine Learning, Data Structures & Algorithms, Operating Systems, Distributed Systems"
+            coursework_default = "Computer Vision, Machine Learning, Data Structures & Algorithms, Operating Systems, Distributed Systems"
         elif "game" in field.lower() or "oyun" in field.lower():
-            coursework = "Object-Oriented Programming, Computer Graphics, Physics Simulation, Data Structures, Operating Systems"
+            coursework_default = "Object-Oriented Programming, Computer Graphics, Physics Simulation, Data Structures, Operating Systems"
+
+        # Eğitim HTML
+        edu_entries = self.profile.get("education", [])
+        edu_html_list = []
+        for ed in edu_entries:
+            if not isinstance(ed, dict):
+                continue
+            cw = esc(ed.get("coursework_default", coursework_default))
+            if "ai" in field.lower() or "otomasyon" in field.lower() or "game" in field.lower() or "oyun" in field.lower():
+                cw = esc(coursework_default)
+            edu_html_list.append(f"""  <div class="entry">
+    <div class="entry-header">
+      <span class="entry-title">{esc(ed.get('institution', ''))}</span>
+      <span class="entry-date">{esc(ed.get('dates', ''))}</span>
+    </div>
+    <div class="entry-subtitle">
+      <span>{esc(ed.get('degree', ''))}</span>
+      <span>{esc(ed.get('location', ''))}</span>
+    </div>
+    <div style="font-size: 8.7pt; color: #4b5563; margin-top: 1px;">
+      <em>Coursework:</em> {cw}
+    </div>
+  </div>""")
+        education_section = (
+            f'<section>\n  <h2>Education</h2>\n' + "\n".join(edu_html_list) + "\n</section>"
+            if edu_html_list else ""
+        )
+
+        # İş Deneyimi HTML
+        exp_entries = self.profile.get("work_experience", [])
+        exp_html_list = []
+        for ex in exp_entries:
+            if not isinstance(ex, dict):
+                continue
+            bullets_html = "\n".join(f"      <li>{esc(b)}</li>" for b in ex.get("bullets", []))
+            exp_html_list.append(f"""  <div class="entry">
+    <div class="entry-header">
+      <span class="entry-title">{esc(ex.get('company', ''))}</span>
+      <span class="entry-date">{esc(ex.get('dates', ''))}</span>
+    </div>
+    <div class="entry-subtitle">
+      <span>{esc(ex.get('role', ''))}</span>
+      <span>{esc(ex.get('location', ''))}</span>
+    </div>
+    <ul>
+{bullets_html}
+    </ul>
+  </div>""")
+        experience_section = (
+            f'<section>\n  <h2>Work Experience</h2>\n' + "\n".join(exp_html_list) + "\n</section>"
+            if exp_html_list else ""
+        )
 
         # Projeler HTML
         projects_html_list = []
         for p in projects:
-            bullets_html = "\n".join(f"      <li>{b}</li>" for b in p["bullets"])
+            bullets_html = "\n".join(f"      <li>{esc(b)}</li>" for b in p.get("bullets", []))
+            raw_link = str(p.get("link", "") or "").strip()
+            safe_link = _safe_href(raw_link)
+            link_label = esc(raw_link.replace("https://", "").replace("http://", ""))
+            link_html = f'<a href="{safe_link}">{link_label}</a>' if safe_link else ""
             p_html = f"""  <div class="entry">
     <div class="entry-header">
-      <span class="entry-title">{p['title']}</span>
-      <span class="entry-date"><a href="{p['link']}">{p['link'].replace('https://', '')}</a></span>
+      <span class="entry-title">{esc(p.get('title', ''))}</span>
+      <span class="entry-date">{link_html}</span>
     </div>
-    <div class="project-tech">{p['tech']}</div>
+    <div class="project-tech">{esc(p.get('tech', ''))}</div>
     <ul>
 {bullets_html}
     </ul>
   </div>"""
             projects_html_list.append(p_html)
-
         projects_html = "\n\n".join(projects_html_list)
+        projects_section = (
+            f'<section>\n  <h2>Key Engineering Projects</h2>\n{projects_html}\n</section>'
+            if projects_html_list else ""
+        )
 
         # Yetkinlikler HTML
-        proficient_str = ", ".join(proficient_skills[:14])
+        proficient_str = esc(", ".join(proficient_skills[:14]))
         tech_skills_html = f"<p><strong>Core Competencies (Proficient / Advanced):</strong> {proficient_str}</p>"
-        
-        if intermediate_skills:
-            intermediate_str = ", ".join(intermediate_skills[:8])
-            tech_skills_html += f"\n    <p><strong>Applied Technologies (Working Knowledge / Practical):</strong> {intermediate_str}</p>"
-        
-        tech_skills_html += """
-    <p><strong>Systems, Tools & Infrastructure:</strong> Linux (Ubuntu/WSL2), Docker, Git/GitHub, PostgreSQL, SQLite, Playwright, REST APIs, CI/CD</p>
-    <p><strong>Architecture & Engineering:</strong> Clean Code, OOP, SOLID Principles, Design Patterns (Strategy, Facade), Multi-threading, Unit Testing</p>"""
 
-        html = f"""<!DOCTYPE html>
+        if intermediate_skills:
+            intermediate_str = esc(", ".join(intermediate_skills[:8]))
+            tech_skills_html += f"\n    <p><strong>Applied Technologies (Working Knowledge / Practical):</strong> {intermediate_str}</p>"
+
+        tech_skills_html += """
+    <p><strong>Systems, Tools &amp; Infrastructure:</strong> Linux (Ubuntu/WSL2), Docker, Git/GitHub, PostgreSQL, SQLite, Playwright, REST APIs, CI/CD</p>
+    <p><strong>Architecture &amp; Engineering:</strong> Clean Code, OOP, SOLID Principles, Design Patterns (Strategy, Facade), Multi-threading, Unit Testing</p>"""
+
+        headline_esc = esc(headline_title)
+
+        return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>Taylan Özgür Özdemir - {headline_title}</title>
+<title>{full_name} - {headline_esc}</title>
 <style>
   @page {{
     size: A4 portrait;
@@ -594,60 +649,21 @@ class CVEngine:
 </head>
 <body>
 <header>
-  <h1>Taylan Özgür Özdemir</h1>
-  <div class="subtitle">{headline_title}</div>
+  <h1>{full_name}</h1>
+  <div class="subtitle">{headline_esc}</div>
   <div class="contact-bar">
-    Ankara, Turkey <span>•</span> +90 541 262 3184 <span>•</span>
-    <a href="mailto:taylan147701@gmail.com">taylan147701@gmail.com</a> <span>•</span>
-    <a href="https://linkedin.com/in/taylan1477">linkedin.com/in/taylan1477</a> <span>•</span>
-    <a href="https://github.com/taylan1477">github.com/taylan1477</a>
+    {contact_bar_html}
   </div>
 </header>
 
-<section>
-  <h2>Education</h2>
-  <div class="entry">
-    <div class="entry-header">
-      <span class="entry-title">İnönü University</span>
-      <span class="entry-date">Sep 2021 – Jun 2025</span>
-    </div>
-    <div class="entry-subtitle">
-      <span>Bachelor of Science in Computer Engineering, GPA: 3.09 / 4.00</span>
-      <span>Malatya, Turkey</span>
-    </div>
-    <div style="font-size: 8.7pt; color: #4b5563; margin-top: 1px;">
-      <em>Coursework:</em> {coursework}
-    </div>
-  </div>
-</section>
+{education_section}
+
+{experience_section}
+
+{projects_section}
 
 <section>
-  <h2>Work Experience</h2>
-  <div class="entry">
-    <div class="entry-header">
-      <span class="entry-title">SoloRota</span>
-      <span class="entry-date">Jul 2025 – Jan 2026</span>
-    </div>
-    <div class="entry-subtitle">
-      <span>Software Engineer (Full-time)</span>
-      <span>Ankara, Turkey</span>
-    </div>
-    <ul>
-      <li>Engineered, profiled, and successfully deployed 7 commercial applications to Google Play and Apple App Store.</li>
-      <li>Integrated backend RESTful services and local SQLite caching layers to ensure offline reliability and data persistence.</li>
-      <li>Profiled CPU execution and memory allocators, eliminating garbage collection spikes and maintaining steady 60 FPS performance.</li>
-      <li>Implemented modular C# components and automated build validation pipelines using Git version control.</li>
-    </ul>
-  </div>
-</section>
-
-<section>
-  <h2>Key Engineering Projects</h2>
-{projects_html}
-</section>
-
-<section>
-  <h2>Technical Skills & Competencies</h2>
+  <h2>Technical Skills &amp; Competencies</h2>
   <div class="skills-list">
     {tech_skills_html}
   </div>
@@ -655,18 +671,20 @@ class CVEngine:
 </body>
 </html>
 """
-        return html
 
     def _compile_html_to_pdf(self, html_content: str, output_path: Path):
-        """Playwright Headless Chromium ile HTML'i A4 PDF'e derler (< 0.8s)."""
+        """Playwright Headless Chromium ile HTML'i ağ izolasyonlu olarak A4 PDF'e derler."""
+        launch_args = ["--disable-gpu", "--disable-dev-shm-usage"]
+        if os.getenv("PLAYWRIGHT_NO_SANDBOX") == "1":
+            launch_args.append("--no-sandbox")
+
         with sync_playwright() as p:
-            browser = p.chromium.launch(
-                headless=True,
-                args=["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"]
-            )
+            browser = p.chromium.launch(headless=True, args=launch_args)
             try:
                 page = browser.new_page()
-                page.set_content(html_content, wait_until="networkidle")
+                # PDF derleme sırasında harici SSRF/ağ isteklerini tamamen engelle
+                page.route("**/*", lambda route: route.abort())
+                page.set_content(html_content, wait_until="load")
                 page.pdf(
                     path=str(output_path),
                     format="A4",

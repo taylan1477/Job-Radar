@@ -225,37 +225,40 @@ def fetch_all_kariyer_jobs():
     try:
         with pw_context_manager as p:
             browser = p.chromium.launch(headless=True)
-            context = browser.new_context(
-                viewport={"width": 1280, "height": 800},
-                locale="tr-TR",
-            )
-            page = context.new_page()
-
-            # Once anasayfaya gidip cookie/session olustur
+            context = None
             try:
-                page.goto("https://www.kariyer.net/", timeout=15000)
-                time.sleep(random.uniform(2, 3))
-            except Exception:
-                pass
+                context = browser.new_context(
+                    viewport={"width": 1280, "height": 800},
+                    locale="tr-TR",
+                )
+                page = context.new_page()
 
-            for search in KARIYER_SEARCHES:
-                jobs, blocked = fetch_kariyer_search(page, search)
+                # Once anasayfaya gidip cookie/session olustur
+                try:
+                    page.goto("https://www.kariyer.net/", timeout=15000)
+                    time.sleep(random.uniform(2, 3))
+                except Exception:
+                    pass
 
-                if blocked:
-                    print("  [INFO] Kariyer.net erisim engellendi – kalan sorgular atlaniyor.\n")
-                    break
+                for search in KARIYER_SEARCHES:
+                    jobs, blocked = fetch_kariyer_search(page, search)
 
-                for job in jobs:
-                    if job["link"] not in seen_links:
-                        seen_links.add(job["link"])
-                        all_jobs.append(job)
+                    if blocked:
+                        print("  [INFO] Kariyer.net erisim engellendi – kalan sorgular atlaniyor.\n")
+                        break
 
-                # Aramalar arasi bekleme (anti-bot)
-                delay = random.uniform(2, 4)
-                time.sleep(delay)
+                    for job in jobs:
+                        if job["link"] not in seen_links:
+                            seen_links.add(job["link"])
+                            all_jobs.append(job)
 
-            context.close()
-            browser.close()
+                    # Aramalar arasi bekleme (anti-bot)
+                    delay = random.uniform(2, 4)
+                    time.sleep(delay)
+            finally:
+                if context:
+                    context.close()
+                browser.close()
 
     except Exception as e:
         print(f"[HATA] Playwright browser hatasi: {e}")

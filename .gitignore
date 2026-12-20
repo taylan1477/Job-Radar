@@ -1,8 +1,22 @@
 venv/
+.venv/
 __pycache__/
 *.pyc
+.pytest_cache/
 .idea/
 credentials.json
 .env
 graphify-out/
 linkedin_state.json
+
+# Personal data, resumes, application history & private docs
+cv.pdf
+cv_profile.yaml
+master_profile.md
+cv_suite/
+generate_cv_suite.py
+qa_stage3_verification.py
+docs/
+*.xlsx
+*.xls
+excel_dump.txt

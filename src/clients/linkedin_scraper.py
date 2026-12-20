@@ -153,21 +153,21 @@ def fetch_all_linkedin_jobs():
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
+            try:
+                for i, search in enumerate(LINKEDIN_SEARCHES):
+                    jobs = fetch_linkedin_search(browser, search)
 
-            for i, search in enumerate(LINKEDIN_SEARCHES):
-                jobs = fetch_linkedin_search(browser, search)
+                    for job in jobs:
+                        if job["link"] not in seen_links:
+                            seen_links.add(job["link"])
+                            all_jobs.append(job)
 
-                for job in jobs:
-                    if job["link"] not in seen_links:
-                        seen_links.add(job["link"])
-                        all_jobs.append(job)
-
-                # Aramalar arasi bekleme (anti-bot)
-                if i < len(LINKEDIN_SEARCHES) - 1:
-                    delay = random.uniform(3, 6)
-                    time.sleep(delay)
-
-            browser.close()
+                    # Aramalar arasi bekleme (anti-bot)
+                    if i < len(LINKEDIN_SEARCHES) - 1:
+                        delay = random.uniform(3, 6)
+                        time.sleep(delay)
+            finally:
+                browser.close()
 
     except Exception as e:
         print(f"[HATA] Playwright browser hatasi: {e}")

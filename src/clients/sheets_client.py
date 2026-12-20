@@ -5,6 +5,7 @@ import io
 import re
 import gspread
 from datetime import datetime
+from urllib.parse import urlparse
 from google.oauth2.service_account import Credentials
 from gspread_formatting import format_cell_range, cellFormat, textFormat, numberFormat
 from gspread.utils import rowcol_to_a1
@@ -23,7 +24,6 @@ if sys.platform == "win32":
 
 SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets",
-    "https://www.googleapis.com/auth/drive",
 ]
 
 # Header satiri (9 sutun – Kaynak kaldirildi, Durum index 8)
@@ -60,22 +60,43 @@ STATUS_OPTIONS = [
 ]
 
 
-def _make_hyperlink(url):
-    """URL'yi =HYPERLINK("url"; "Label") formulune cevirir. (TR locale icin ; ayrac)"""
-    if not url or not url.strip():
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b-\x0c\x0e-\x1f]")
+
+
+def _sanitize_cell_value(value):
+    """Harici metinleri Google Sheets formül enjeksiyonuna karşı temizler."""
+    if value is None:
         return ""
-    url = url.strip()
+    text = _CONTROL_CHARS_RE.sub("", str(value))
+    if text and text[0] in _FORMULA_PREFIXES:
+        return "'" + text
+    return text
+
+
+def _make_hyperlink(url):
+    """URL'yi dogrulayip guvenli =HYPERLINK("url"; "Label") formulune cevirir."""
+    if not url or not str(url).strip():
+        return ""
+    url = str(url).strip()
     if url.upper().startswith("=HYPERLINK"):
-        return url
+        url = _extract_url(url).strip()
+
+    if "\r" in url or "\n" in url or "\x00" in url:
+        return ""
+
+    parsed = urlparse(url)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return ""
 
     label = "Link"
-    url_lower = url.lower()
+    url_lower = parsed.netloc.lower()
     for domain, name in DOMAIN_LABELS.items():
         if domain in url_lower:
             label = name
             break
 
-    safe_url = url.replace('"', '%22')
+    safe_url = url.replace('"', '%22').replace(';', '%3B')
     return f'=HYPERLINK("{safe_url}"; "{label}")'
 
 
@@ -92,6 +113,9 @@ def _extract_url(cell_value):
 
 def _get_sheet():
     """Google Sheet worksheet nesnesini dondurur."""
+    if not SPREADSHEET_ID:
+        print("[HATA] SPREADSHEET_ID tanımlanmamış. Lütfen .env dosyasına SPREADSHEET_ID ekleyin.")
+        return None
     try:
         creds = Credentials.from_service_account_file(CREDENTIALS_FILE, scopes=SCOPES)
         gc = gspread.authorize(creds)
@@ -191,14 +215,14 @@ def append_jobs(jobs):
 
         # Kaynak (source) artalana yazilmiyor
         rows_to_add.append([
-            job.get("title", ""),
-            job.get("company", ""),
-            job.get("field", "diğer"),
-            job.get("location", ""),
-            job.get("level", "bilinmiyor"),
+            _sanitize_cell_value(job.get("title", "")),
+            _sanitize_cell_value(job.get("company", "")),
+            _sanitize_cell_value(job.get("field", "diğer")),
+            _sanitize_cell_value(job.get("location", "")),
+            _sanitize_cell_value(job.get("level", "bilinmiyor")),
             str(job.get("total_score", 0)).replace(".", ","),
             _make_hyperlink(link),
-            job.get("published", ""), # Tarih
+            _sanitize_cell_value(job.get("published", "")), # Tarih
             "",  # Durum (bos birakilir, dropdown kullanici sececek)
         ])
 
@@ -549,15 +573,15 @@ def fix_sheet():
                 status = tc_map[tc_key]
             
             new_row = [
-                title,
-                company,
-                new_field,
-                new_location,
-                new_level,
+                _sanitize_cell_value(title),
+                _sanitize_cell_value(company),
+                _sanitize_cell_value(new_field),
+                _sanitize_cell_value(new_location),
+                _sanitize_cell_value(new_level),
                 str(new_score).replace(".", ","),
                 new_link,
-                new_date,
-                status
+                _sanitize_cell_value(new_date),
+                _sanitize_cell_value(status)
             ]
             new_data.append(new_row)
 
@@ -652,6 +676,13 @@ def get_eligible_jobs_for_application(min_score: float = 2.5, max_score: float =
 
 def update_job_status(row_idx: int, status: str) -> bool:
     """Belirtilen satırdaki ilanın 'Durum' (I sütunu) hücresini günceller."""
+    if not isinstance(row_idx, int) or isinstance(row_idx, bool) or row_idx < 2:
+        print(f"[HATA] Geçersiz satır indeksi: {row_idx}")
+        return False
+    if status not in STATUS_OPTIONS:
+        print(f"[HATA] İzin verilmeyen Durum değeri reddedildi: {status!r}")
+        return False
+
     worksheet = _get_sheet()
     if not worksheet:
         return False

@@ -1,0 +1,193 @@
+# ==============================================================================
+# Job Radar – Anonymous Candidate Profile Template (cv_profile.example.yaml)
+# ==============================================================================
+# Copy this file to `cv_profile.yaml` (gitignored) and fill in your real data.
+# Used by ApplicationGenerator (cover letters & Easy Apply answers) and CVEngine.
+# ==============================================================================
+
+personal_info:
+  full_name: "Alex Doe"
+  email: "alex.doe@example.com"
+  phone: "+90 555 000 0000"
+  city: "Ankara"
+  country: "Turkey"
+  phone_country_code: "Turkey (+90)"
+  linkedin: "https://linkedin.com/in/alexdoe"
+  github: "https://github.com/alexdoe"
+  portfolio: "https://github.com/alexdoe/portfolio"
+
+summary: >
+  Software Engineer experienced in GameDev (Unity, C#, C++), backend services
+  (Python, Java, .NET), and test/workflow automation. Focused on clean code,
+  SOLID principles, and pragmatic engineering.
+
+primary_roles:
+  - "Game Developer (Unity / Unreal Engine)"
+  - "Software Engineer / Backend Developer (C# / .NET / Python)"
+  - "Automation & AI Systems Engineer"
+
+education:
+  - institution: "Example Technical University"
+    dates: "Sep 2021 – Jun 2025"
+    degree: "Bachelor of Science in Computer Engineering, GPA: 3.50 / 4.00"
+    location: "Ankara, Turkey"
+    coursework_default: "Data Structures & Algorithms, Object-Oriented Software Engineering, Operating Systems, Computer Networks"
+
+work_experience:
+  - company: "Example Studio"
+    dates: "Jul 2025 – Jan 2026"
+    role: "Software Engineer (Full-time)"
+    location: "Ankara, Turkey"
+    bullets:
+      - "Developed and shipped production software applications with automated build pipelines."
+      - "Integrated backend RESTful services with local SQLite caching for offline reliability."
+      - "Profiled runtime performance and memory usage to maintain smooth frame rates and low latency."
+
+known_skills:
+  - "c#"
+  - "python"
+  - "java"
+  - "c++"
+  - "typescript"
+  - "javascript"
+  - "sql"
+  - "bash"
+  - "powershell"
+  - "unity"
+  - "unity 3d"
+  - "unity 2d"
+  - "dots"
+  - "burst compiler"
+  - "job system"
+  - "unreal engine"
+  - "fishnet"
+  - "physics"
+  - ".net"
+  - "asp.net core"
+  - "javafx"
+  - "spring boot"
+  - "react native"
+  - "expo"
+  - "supabase"
+  - "rest api"
+  - "restful"
+  - "rest apis"
+  - "playwright"
+  - "selenium"
+  - "pydantic"
+  - "scikit-learn"
+  - "pytorch"
+  - "opencv"
+  - "computer vision"
+  - "machine learning"
+  - "docker"
+  - "postgresql"
+  - "sqlite"
+  - "ffmpeg"
+  - "git"
+  - "github"
+  - "linux"
+  - "ubuntu"
+  - "wsl2"
+  - "oop"
+  - "solid"
+  - "multithreading"
+
+skills:
+  languages:
+    - "C#"
+    - "C++"
+    - "Python"
+    - "JavaScript/TypeScript"
+    - "SQL"
+  engines_and_frameworks:
+    - "Unity Engine (3D/2D)"
+    - "Spring Boot / .NET"
+    - "Playwright / Selenium"
+    - "Pydantic / Pytest / Scikit-learn"
+  infrastructure_and_tools:
+    - "Git / GitHub"
+    - "Linux / Windows Server"
+    - "Docker"
+    - "CI/CD"
+
+projects:
+  - id: "sample_game_sim"
+    title: "SampleArena: Multiplayer Tactical Simulation"
+    link: "https://github.com/alexdoe/sample-arena"
+    tech: "Unity, C#, DOTS, Job System, Burst Compiler, Networking, Linux"
+    categories: ["gamedev", "simulation", "systems", "csharp", "multiplayer"]
+    keywords: ["unity", "c#", "dots", "burst", "job system", "multiplayer", "networking", "game", "simulation", "physics", "linux"]
+    bullets:
+      - "Engineered a real-time multiplayer simulation with deterministic state synchronization."
+      - "Accelerated spatial queries using Unity Job System and Burst Compiler."
+      - "Deployed a headless Linux dedicated server for match orchestration."
+  - id: "sample_backend_suite"
+    title: "MediaBatch: Desktop Media Processing Suite"
+    link: "https://github.com/alexdoe/media-batch"
+    tech: "Java, JavaFX, Spring Boot, PostgreSQL, FFmpeg, Multi-threading"
+    categories: ["software", "backend", "desktop", "java", "media"]
+    keywords: ["java", "javafx", "spring boot", "spring", "postgresql", "sql", "ffmpeg", "multithreading", "desktop", "backend", "rest api"]
+    bullets:
+      - "Built a desktop utility that batch-processes media files using FFmpeg CLI workers."
+      - "Structured processing pipelines with Strategy and Facade design patterns."
+      - "Integrated a Spring Boot REST API backed by PostgreSQL for shared metadata."
+  - id: "sample_automation_ai"
+    title: "AutoScout: Web Scraping & NLP Matching Engine"
+    link: "https://github.com/alexdoe/auto-scout"
+    tech: "Python, Playwright, Pydantic, Scikit-learn, LLM API"
+    categories: ["automation", "ai", "python", "scraping", "data"]
+    keywords: ["python", "playwright", "scraping", "selenium", "nlp", "scikit-learn", "pydantic", "automation", "data pipeline", "ai", "llm"]
+    bullets:
+      - "Built an automated web scraping pipeline using Playwright with strict rate limits."
+      - "Implemented TF-IDF similarity scoring to rank documents against structured profiles."
+      - "Validated scraped records with Pydantic schemas before exporting to cloud sheets."
+
+experience_years:
+  gamedev: 3
+  software_general: 3
+  csharp: 3
+  dotnet: 1
+  sql: 3
+  python: 3
+  cpp: 3
+  unity: 3
+
+preferences:
+  work_type: ["Remote", "Hybrid", "On-site"]
+  preferred_cities: ["Ankara", "Remote"]
+  willing_to_relocate: false
+  follow_companies_on_apply: false
+  notice_period: "Immediately available"
+  military_service: "Completed"
+  driver_license: "B"
+
+cv_preferences:
+  mode: "hybrid" # "hybrid" (Score >= 4.0 or External -> Mode 2, others Mode 1)
+  catalog_path: "cv_suite/Humanized_CV/pdf"
+  tailored_output_dir: "cv_suite/generated"
+  language: "en"
+  positioning_rules:
+    known_skills_level: "Proficient / Advanced"
+    unknown_skills_level: "Intermediate / Working Knowledge"
+
+spoken_languages:
+  turkish: "Anadili (Native)"
+  english: "Profesyonel / İleri Seviye (Professional working proficiency)"
+  german: "Başlangıç (Basic / Elementary)"
+  chinese: "Yok / Bilmiyor (None / 0)"
+  other: "Yok / Bilmiyor (None / 0)"
+
+common_answers:
+  salary_expectation: "35000"
+  salary_expectation_try: 35000
+  salary_expectation_usd: 1500
+  salary_expectation_text: "35000"
+  english_level: "Profesyonel / İleri Seviye (Professional working proficiency)"
+  german_level: "Başlangıç (Basic)"
+  chinese_level: "Yok (None)"
+  remote_experience: "Evet, uzaktan çalışma deneyimim mevcut."
+  citizenship: "Türkiye Cumhuriyeti (Turkish Citizen)"
+  authorized_to_work_in_turkey: "Evet"
+  sponsorship_required: "Hayır (No)"
+  willing_to_relocate: "Hayır (No)"

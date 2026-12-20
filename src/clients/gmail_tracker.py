@@ -1,4 +1,5 @@
 import os
+import re
 import ssl
 import imaplib
 import email
@@ -10,6 +11,9 @@ from typing import List, Dict, Any, Optional
 from src.utils.config import GMAIL_USER, GMAIL_APP_PASSWORD
 
 logger = logging.getLogger(__name__)
+
+MAX_EMAIL_BYTES = 5 * 1024 * 1024  # 5 MB
+_SIZE_RE = re.compile(rb"RFC822\.SIZE\s+(\d+)")
 
 
 def _decode_mime_words(raw_header: Optional[str]) -> str:
@@ -94,13 +98,15 @@ class GmailTracker:
             logger.warning("Gmail App Password yapılandırılmamış. E-posta takibi atlanıyor.")
             return []
 
+        days = max(1, min(int(days), 365))
+        limit = max(1, min(int(limit), 200))
         clean_pwd = self.app_password.replace(" ", "")
         emails_list = []
         mail = None
 
         try:
             context = ssl.create_default_context()
-            mail = imaplib.IMAP4_SSL(self.imap_host, self.imap_port, ssl_context=context)
+            mail = imaplib.IMAP4_SSL(self.imap_host, self.imap_port, ssl_context=context, timeout=30)
             mail.login(self.user, clean_pwd)
             mail.select("INBOX", readonly=True)
 
@@ -118,12 +124,29 @@ class GmailTracker:
 
             for msg_id in id_list:
                 try:
-                    res, data = mail.fetch(msg_id, "(RFC822)")
-                    if res != "OK" or not data:
-                        continue
+                    # Büyük ekli e-postaların belleği tüketmesini önle
+                    oversized = False
+                    size_res, size_data = mail.fetch(msg_id, "(RFC822.SIZE)")
+                    if size_res == "OK" and size_data and size_data[0]:
+                        raw_meta = size_data[0] if isinstance(size_data[0], bytes) else size_data[0][0]
+                        size_match = _SIZE_RE.search(raw_meta or b"")
+                        if size_match and int(size_match.group(1)) > MAX_EMAIL_BYTES:
+                            oversized = True
 
-                    raw_email = data[0][1]
-                    parsed_msg = email.message_from_bytes(raw_email)
+                    if oversized:
+                        res, data = mail.fetch(msg_id, "(BODY.PEEK[HEADER] BODY.PEEK[1]<0.4096>)")
+                        if res != "OK" or not data:
+                            continue
+                        raw_parts = b"\r\n".join(
+                            part[1] for part in data if isinstance(part, tuple) and isinstance(part[1], bytes)
+                        )
+                        parsed_msg = email.message_from_bytes(raw_parts)
+                    else:
+                        res, data = mail.fetch(msg_id, "(RFC822)")
+                        if res != "OK" or not data or not isinstance(data[0], tuple):
+                            continue
+                        raw_email = data[0][1]
+                        parsed_msg = email.message_from_bytes(raw_email)
 
                     from_hdr = _decode_mime_words(parsed_msg.get("From"))
                     subject_hdr = _decode_mime_words(parsed_msg.get("Subject"))

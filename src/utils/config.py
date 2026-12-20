@@ -10,15 +10,15 @@ load_dotenv()
 # ──────────────────────────────────────────────
 # Google Sheets Ayarlari
 # ──────────────────────────────────────────────
-CREDENTIALS_FILE = "credentials.json"
-SPREADSHEET_ID = "1Lx5tsZCd4egPwQ1-GzuD5w1w0ykc7yZL_93FHYdfOVU"
+CREDENTIALS_FILE = os.getenv("GOOGLE_CREDENTIALS_FILE", "credentials.json")
+SPREADSHEET_ID = os.getenv("SPREADSHEET_ID", "")
 SPREADSHEET_NAME = "Job Radar"
 WORKSHEET_NAME = "İlanlar"
 
 # ──────────────────────────────────────────────
-# JSearch API Key
+# JSearch API Key (yalnızca .env / ortam değişkeninden okunur)
 # ──────────────────────────────────────────────
-JSEARCH_API_KEY = "4db166c327mshd0a363cfdf01f48p191bbejsn9019fc4a59c0"
+JSEARCH_API_KEY = os.getenv("JSEARCH_API_KEY", "")
 
 # ──────────────────────────────────────────────
 # rules.yaml Dosyasini Yukle
@@ -140,11 +140,11 @@ KARIYER_SEARCHES = _searches.get("kariyer", [])
 # ──────────────────────────────────────────────
 # Tam Otonom Başvuru & Gmail Konfigürasyonu
 # ──────────────────────────────────────────────
-GMAIL_USER = os.getenv("GMAIL_USER", "taylan147701@gmail.com")
+GMAIL_USER = os.getenv("GMAIL_USER", "")
 GMAIL_APP_PASSWORD = os.getenv("GMAIL_APP_PASSWORD", "")
 
-# CV Dosya Yolu (Önce kök dizindeki cv.pdf, yoksa docs altındaki kontrol edilir)
-CV_PATH = Path("cv.pdf") if Path("cv.pdf").exists() else Path("docs/CV_2027_Short.pdf")
+# CV Dosya Yolu (ortam değişkeni veya kök dizindeki cv.pdf)
+CV_PATH = Path(os.getenv("CV_PATH", "cv.pdf"))
 
 # Başvuru Güvenlik ve Skor Limitleri
 MIN_APPLICATION_SCORE = float(os.getenv("MIN_APPLICATION_SCORE", "2.5"))

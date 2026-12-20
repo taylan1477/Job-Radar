@@ -5,6 +5,7 @@ import json
 import logging
 from pathlib import Path
 from typing import Optional, Dict, Any, List
+from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright, BrowserContext, Page, Locator
 
 from src.core.application_generator import ApplicationGenerator
@@ -15,6 +16,28 @@ logger = logging.getLogger(__name__)
 
 SESSION_STATE_FILE = Path("linkedin_state.json")
 DEFAULT_CV_PATH = CV_PATH
+
+
+def is_valid_linkedin_url(url: str) -> bool:
+    """URL'nin gerçekten HTTPS LinkedIn alan adına ait olduğunu doğrular."""
+    if not url or not isinstance(url, str):
+        return False
+    raw = url.strip()
+    if any(c in raw for c in ("\r", "\n", "\x00")):
+        return False
+    try:
+        parsed = urlparse(raw)
+    except Exception:
+        return False
+    if parsed.scheme != "https" or not parsed.hostname or "@" in parsed.netloc:
+        return False
+    host = parsed.hostname.lower()
+    return host == "linkedin.com" or host.endswith(".linkedin.com")
+
+
+def _find_label_for(dialog: Locator, el_id: str) -> Locator:
+    """DOM ID değerini CSS seçici enjeksiyonuna karşı güvenle kaçışlayarak label bulur."""
+    return dialog.locator(f"label[for={json.dumps(el_id)}]").first
 
 
 class LinkedInEasyApplyClient:
@@ -46,14 +69,13 @@ class LinkedInEasyApplyClient:
         print("=" * 60 + "\n")
 
         with sync_playwright() as p:
-            browser = p.chromium.launch(
-                headless=False,
-                args=[
-                    "--disable-blink-features=AutomationControlled",
-                    "--no-sandbox",
-                    "--disable-infobars"
-                ]
-            )
+            launch_args = [
+                "--disable-blink-features=AutomationControlled",
+                "--disable-infobars"
+            ]
+            if os.getenv("PLAYWRIGHT_NO_SANDBOX") == "1":
+                launch_args.append("--no-sandbox")
+            browser = p.chromium.launch(headless=False, args=launch_args)
             context = browser.new_context(
                 viewport={"width": 1280, "height": 800},
                 user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -84,6 +106,9 @@ class LinkedInEasyApplyClient:
         human_in_the_loop=True ise son adıma gelindiğinde kullanıcı onayı ister.
         cv_path: Özel/dinamik olarak seçilen CV dosyası yolu (belirtilmezse varsayılan CV kullanılır).
         """
+        if not is_valid_linkedin_url(job_url):
+            return {"success": False, "reason": f"Güvenlik: Geçersiz veya LinkedIn dışı URL reddedildi: {job_url}"}
+
         if not self.has_valid_session():
             return {"success": False, "reason": "LinkedIn oturumu (linkedin_state.json) bulunamadı. Lütfen önce giriş yapın."}
 
@@ -91,14 +116,13 @@ class LinkedInEasyApplyClient:
         headless_mode = not human_in_the_loop and not dry_run
 
         with sync_playwright() as p:
-            browser = p.chromium.launch(
-                headless=headless_mode,
-                args=[
-                    "--disable-blink-features=AutomationControlled",
-                    "--no-sandbox",
-                    "--disable-infobars"
-                ]
-            )
+            launch_args = [
+                "--disable-blink-features=AutomationControlled",
+                "--disable-infobars"
+            ]
+            if os.getenv("PLAYWRIGHT_NO_SANDBOX") == "1":
+                launch_args.append("--no-sandbox")
+            browser = p.chromium.launch(headless=headless_mode, args=launch_args)
             context = browser.new_context(
                 storage_state=str(self.session_file),
                 viewport={"width": 1280, "height": 800},
@@ -236,7 +260,7 @@ class LinkedInEasyApplyClient:
             # 2. Associated <label for="id">
             el_id = el.get_attribute("id") or ""
             if el_id:
-                lbl = dialog.locator(f"label[for='{el_id}']").first
+                lbl = _find_label_for(dialog, el_id)
                 if lbl.count() > 0 and lbl.is_visible():
                     txt = lbl.inner_text().strip()
                     if txt:
@@ -294,7 +318,7 @@ class LinkedInEasyApplyClient:
                         r_id = r.get_attribute("id") or ""
                         r_lbl = ""
                         if r_id:
-                            lbl = dialog.locator(f"label[for='{r_id}']").first
+                            lbl = _find_label_for(dialog, r_id)
                             if lbl.count() > 0:
                                 r_lbl = lbl.inner_text().strip()
                         if not r_lbl:
@@ -309,7 +333,7 @@ class LinkedInEasyApplyClient:
                         if ans.lower() in opt_lbl.lower() or opt_lbl.lower() in ans.lower():
                             r_id = r.get_attribute("id")
                             if r_id:
-                                lbl = dialog.locator(f"label[for='{r_id}']").first
+                                lbl = _find_label_for(dialog, r_id)
                                 if lbl.is_visible():
                                     try:
                                         lbl.click()
@@ -430,7 +454,7 @@ class LinkedInEasyApplyClient:
                         cb_id = cb.get_attribute("id") or ""
                         clicked = False
                         if cb_id:
-                            lbl = dialog.locator(f"label[for='{cb_id}']").first
+                            lbl = _find_label_for(dialog, cb_id)
                             if lbl.is_visible():
                                 try:
                                     lbl.click()
@@ -448,7 +472,7 @@ class LinkedInEasyApplyClient:
                         cb_id = cb.get_attribute("id") or ""
                         clicked = False
                         if cb_id:
-                            lbl = dialog.locator(f"label[for='{cb_id}']").first
+                            lbl = _find_label_for(dialog, cb_id)
                             if lbl.is_visible():
                                 try:
                                     lbl.click()

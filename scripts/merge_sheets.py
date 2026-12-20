@@ -2,10 +2,10 @@ import re
 import gspread
 from google.oauth2.service_account import Credentials
 from src.utils.config import CREDENTIALS_FILE
+from src.clients.sheets_client import STATUS_OPTIONS, _sanitize_cell_value, _make_hyperlink
 
 SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets",
-    "https://www.googleapis.com/auth/drive",
 ]
 
 def extract_sheet_id(url):
@@ -162,8 +162,15 @@ def main():
                                     new_row[h_idx] = row[o_idx]
                                 break
                     
-                    # Bos listeleri string'e float'lari stringe cevir -> USER_ENTERED format uyarilari vermesin
-                    clean_row = [str(x) if x is not None else "" for x in new_row]
+                    # Bos listeleri string'e float'lari stringe cevir ve formül enjeksiyonuna karşı temizle
+                    link_idx_new = new_cmap["Link"]
+                    clean_row = []
+                    for col_i, x in enumerate(new_row):
+                        val_str = str(x) if x is not None else ""
+                        if col_i == link_idx_new and val_str:
+                            clean_row.append(_make_hyperlink(val_str))
+                        else:
+                            clean_row.append(_sanitize_cell_value(val_str))
                     rows_to_append.append(clean_row)
 
     print(f"\n[INFO] Eski tablodan yeni tabloda BULUNMAYAN {len(rows_to_append)} adet 'Durum' isaretli ilan tespit edildi.")
@@ -193,8 +200,8 @@ def main():
         elif base_url and base_url in durum_map: recovered_status = durum_map[base_url]
         elif tc_key in tc_map: recovered_status = tc_map[tc_key]
         
-        # Eger mevcut durum bossa veya kurtarilanla farkliysa, uzerine yaz
-        if recovered_status and current_status != recovered_status:
+        # Eger mevcut durum bossa veya kurtarilanla farkliysa ve guvenli allowlist icindeyse uzerine yaz
+        if recovered_status and current_status != recovered_status and recovered_status in STATUS_OPTIONS:
             updates.append({'range': f'{status_col_letter}{idx}', 'values': [[recovered_status]]})
             updated_count += 1
 

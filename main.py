@@ -14,7 +14,7 @@ from src.clients.sheets_client import (
     append_jobs, clear_sheet, fix_sheet,
     get_eligible_jobs_for_application, update_job_status, get_applied_jobs
 )
-from src.clients.easy_apply_client import LinkedInEasyApplyClient
+from src.clients.easy_apply_client import LinkedInEasyApplyClient, is_valid_linkedin_url
 from src.clients.email_client import EmailClient, extract_emails
 from src.clients.gmail_tracker import GmailTracker
 from src.core.email_classifier import EmailClassifier
@@ -192,13 +192,8 @@ def run_autonomous_applications():
     print("  Otonom Başvuru Pipeline (Human-in-the-Loop)")
     print("=" * 60)
 
-    # CV Kontrolü
-    if not CV_PATH.exists():
-        print(f"\n[HATA] CV dosyası bulunamadı: {CV_PATH}")
-        print("Lütfen kök dizine 'cv.pdf' dosyanızı ekleyin.")
-        return
-
-    print(f"  [BİLGİ] Kullanılan CV: {CV_PATH}")
+    # Dinamik CV Motoru (Mod 1 Katalog + Mod 2 JIT PDF)
+    print("  [BİLGİ] Dinamik CV Motoru aktif (Mod 1 Katalog + Mod 2 JIT PDF)")
     print(f"  [BİLGİ] Varsayılan Skor Aralığı: {MIN_APPLICATION_SCORE} - {MAX_APPLICATION_SCORE}")
     print(f"  [BİLGİ] Güvenlik Kotası (Oturum başına): Maks {MAX_APPLICATIONS_PER_RUN} başvuru")
     print("=" * 60)
@@ -239,10 +234,10 @@ def run_autonomous_applications():
     channel_choice = input("  Kanal Seçimi (1-3) [varsayılan 1]: ").strip()
 
     if channel_choice == "2":
-        eligible_jobs = [j for j in eligible_jobs if "linkedin.com" in j["link"].lower()]
+        eligible_jobs = [j for j in eligible_jobs if is_valid_linkedin_url(j.get("link", ""))]
         print(f"  [FİLTRE] Sadece LinkedIn ilanları seçildi ({len(eligible_jobs)} ilan).")
     elif channel_choice == "3":
-        eligible_jobs = [j for j in eligible_jobs if "linkedin.com" not in j["link"].lower()]
+        eligible_jobs = [j for j in eligible_jobs if not is_valid_linkedin_url(j.get("link", ""))]
         print(f"  [FİLTRE] Sadece Harici/E-posta ilanları seçildi ({len(eligible_jobs)} ilan).")
 
     if not eligible_jobs:
@@ -275,11 +270,11 @@ def run_autonomous_applications():
         print(f"  [CV STRATEJİSİ] {cv_mode} -> {selected_cv.name}")
         print(f"                  Gerekçe: {cv_reason}")
 
-        link = job.get("link", "").lower()
+        link = job.get("link", "")
         applied = False
 
         # --- Kanal 1: LinkedIn Easy Apply ---
-        if "linkedin.com" in link:
+        if is_valid_linkedin_url(link):
             if not easy_client.has_valid_session():
                 print("  [UYARI] LinkedIn session dosyası bulunamadı. Lütfen önce Menü 7'den oturum açın.")
                 continue

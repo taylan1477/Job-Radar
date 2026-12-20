@@ -1,7 +1,10 @@
 # rss_sources.py – RSS Feed Cekme Modulu v0.2
 
 import feedparser
+import requests
 from datetime import datetime
+
+MAX_RSS_BYTES = 5 * 1024 * 1024  # 5 MB
 
 # ──────────────────────────────────────────────
 # RSS Kaynak Listesi – Sadece calisan feed'ler
@@ -63,7 +66,21 @@ def fetch_feed(feed_info):
 
     try:
         print(f"  [RSS] {name} cekiliyor... ", end="", flush=True)
-        feed = feedparser.parse(url)
+        with requests.get(
+            url,
+            timeout=15,
+            headers={"User-Agent": "JobRadar/1.0"},
+            stream=True,
+        ) as resp:
+            resp.raise_for_status()
+            chunks = []
+            total = 0
+            for chunk in resp.iter_content(chunk_size=65536):
+                total += len(chunk)
+                if total > MAX_RSS_BYTES:
+                    raise ValueError("RSS feed boyutu 5 MB sinirini asti")
+                chunks.append(chunk)
+        feed = feedparser.parse(b"".join(chunks))
 
         if feed.bozo and not feed.entries:
             print("[UYARI] Hata (atlaniyor)")
