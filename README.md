@@ -3,7 +3,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Playwright](https://img.shields.io/badge/Playwright-Automation-45ba4b?logo=playwright&logoColor=white)](https://playwright.dev/)
 [![Gemini AI](https://img.shields.io/badge/Gemini%20AI-2.5%20Flash-8E75C2?logo=google&logoColor=white)](https://ai.google.dev/)
-[![Tests](https://img.shields.io/badge/Tests-34%20Passed-success)](tests/)
+[![Tests](https://img.shields.io/badge/Tests-76%20Passed-success)](tests/)
 [![Status](https://img.shields.io/badge/Status-Active-brightgreen)](https://github.com/taylan1477/Job-Radar)
 [![License](https://img.shields.io/badge/License-MIT-yellow)](LICENSE)
 [![Clean Code](https://img.shields.io/badge/Clean%20Code-SOLID%20Standards-blueviolet)](src/core/scoring_service.py)
@@ -32,18 +32,22 @@
   - **Dil Bariyeri Kontrolü:** Türkçe ve İngilizce dışındaki ilanları anında eleyen dil tespit filtresi.
   - **Platform Önceliği:** LinkedIn ilanlarına `+1.0` bonus, harici panolara `-1.0` puan kesintisi.
 - **Google Sheets Canlı Yönetim Paneli:**
-  - Otomatik formül eşitleme, koşullu satır renklendirme ve açılır menülü **Smart Chips** (`Favori, Başvuruldu, Reddedildi, Görüşmede, Süre Bitti, Ulaşılmaz`).
+  - Otomatik formül eşitleme, koşullu satır renklendirme ve açılır menülü **Smart Chips** (`Favori, Başvuruldu, Reddedildi, İşe Alındı, Süre Bitti, Ulaşılamaz, Easy Apply Yok`).
+  - Windows IPv6 zaman aşımlarına karşı IPv4 öncelikli bağlantı ve geçici hata/429 yeniden deneme (retry) koruması.
 - **Dinamik CV Motoru & JIT Sıcak CV Boru Hattı (Dynamic CV Engine):**
-  - **Hibrit Karar Matrisi:**
-    - `Skor >= 4.0` (VIP İlanlar) veya **Harici / İK E-postaları**: Mod 2 tetiklenir; adayın 11 gerçek projesinden en uyumlu 3'ü seçilir, Playwright ile `< 0.8s` içinde ilana özel tek sayfa A4 PDF derlenir.
-    - `Skor < 4.0` (Standart LinkedIn Easy Apply): Mod 1 tetiklenir; `cv_suite/Humanized_CV/pdf/` altındaki 3 uzmanlaşmış katalog CV'sinden (`Game_Simulation`, `Software_Systems`, `Automation_AI`) en doğrusu 0ms gecikmeyle eşleştirilir.
+  - **`cv_preferences.mode` Destekli Karar Matrisi:**
+    - `catalog`: LinkedIn'de önceden yüklenmiş 4 katalog CV'sinden (`Game_Simulation`, `Software_Systems`, `Automation_AI`, `IT_Systems_Automation`) en uygun kartı sıfır upload ile doğrudan seçer.
+    - `tailored`: Adayın gerçek projelerinden en uyumlu 3'ünü seçip Playwright ile `< 0.8s` içinde ilana özel tek sayfa A4 PDF derler.
+    - `hybrid`: `Skor >= 4.0` veya Harici/İK e-postalarında Mod 2 JIT PDF, standart Easy Apply ilanlarında Mod 1 katalog eşleme kullanır.
   - **Akıllı Yetkinlik Konumlandırma (Smart Skill Positioning):** Bilinen yetkinlikler *Proficient / Advanced*, ilanda aranan diğer araçlar *Intermediate / Working Knowledge* olarak konumlandırılır; abartısız ve dengeli bir sunum yapılır.
 - **Otonom Çift Kanallı Başvuru Motoru (Auto-Apply Pipeline):**
-  - **LinkedIn Easy Apply Botu:** Oturumu korunan Chromium ile formları adayın profiline göre otomatik doldurma, CV yükleme ve adım adım ilerleme.
+  - **LinkedIn Easy Apply Botu:** Oturumu korunan Chromium ile kayıtlı CV kartı seçimi, React kontrollü radio/checkbox gerçek `click` + otomatik `resync` doğrulaması, adım adım ilerleme ve çözülemeyen durumlarda tarayıcıyı açık bırakan manuel müdahale duraklatması.
+  - **Günlük 35 Easy Apply Kota Koruması (11:00 Sıfırlama):** Gmail IMAP onay mailleri ile yerel atomik geçmiş (`easy_apply_history.json`) birleştirilerek günlük kullanım izlenir; 35/35'e ulaşıldığında uyarı verilir ve **36. Easy Apply denenmeden** durdurulur.
+  - **Easy Apply Ön Sınıflandırıcı (Menü 10):** Başvuru yapmadan tablodaki ilanları tek oturumda tarayarak `Easy Apply Yok`, `Süre Bitti` ve zaten başvurulmuş (`Başvuruldu`) ilanları önceden işaretler.
   - **E-Posta İK Başvurusu:** İlan metninden çıkarılan İK iletişim adreslerine Gemini ile üretilmiş kişiselleştirilmiş Cover Letter ve PDF CV ile otomatik başvuru.
-  - **Human-in-the-Loop:** Güvenlik kotası (oturum başına maks 15 başvuru) ve son adımda kullanıcı onay mekanizması.
+  - **Human-in-the-Loop:** Oturum başına maks `15` başarılı başvuru kotası (`Easy Apply Yok` ve zaten başvurulmuş ilanlar kotadan düşülmez) ve 5 saniye otomatik onaylı **`E | H | B`** (Evet / Hayır / Bekle) son kontrol mekanizması.
 - **Geri Dönüş & Sonuç Takibi (Feedback Loop):**
-  - Gmail IMAP üzerinden gelen kutusunu tarama.
+  - Gmail IMAP (`BODY.PEEK` ile okunmamış durumunu bozmadan) üzerinden gelen kutusunu tarama ve günlük LinkedIn başvuru onaylarını sayma.
   - Gelen şirket e-postalarını Regex + LLM ile sınıflandırma (`Mülakat/Görüşme`, `Reddedildi`, `Alındı`) ve Sheets tablosundaki durumları otomatik senkronize etme.
 
 ---
@@ -53,19 +57,22 @@
 LinkedIn Easy Apply botu, aday profilindeki (`cv_profile.yaml`) parametreleri ve sektör dinamiklerini gözeterek savunmacı kurallarla çalışır:
 
 1. **Deneyim Yılında "Asla 0 Yok" Kuralı:**
-   - Adayın bildiği alanlarda (Unity, C#, Python, SQL vb.) otomatik olarak **`3`**,
-   - .NET Core / ASP.NET alanında özel talep doğrultusunda **`1`**,
-   - Adayın bilmediği / listelenmeyen teknolojilerde (Java, Flutter, Rust vb.) asla 0 değil, minimum **`1`** yıl girilir.
+   - C#, C#/.NET, Unity, Python, SQL gibi bilinen alanlarda otomatik olarak **`3`**,
+   - Tek başına `.NET Core` / `ASP.NET` sorularında **`1`**,
+   - Bilinmeyen / listelenmeyen teknolojilerde asla `0` değil, minimum **`1`** yıl girilir; LinkedIn'in önceden `"0"` olarak doldurduğu alanların da üzerine yazılır.
 2. **Yabancı Dil Bariyeri:**
    - Profilde bulunmayan dillerde (Çince, Fransızca, İspanyolca vb.) açılır menülerde *"None / Yok / Bilmiyorum"* veya en düşük temel seviye seçilir.
 3. **Maaş Beklentisi Optimizasyonu:**
-   - Ücret ve maaş sorularına metin hatalarını engelleyecek şekilde net **`35000`** (35.000 TL) girilir.
-   - Aralık menülerinde `30.000 - 40.000 TL` bandı seçilir; dövizli ilanlarda aylık `$1500`, yıllık `$25000` atanır.
-4. **Feed Koruması (Şirket Takibini Kaldırma):**
-   - LinkedIn'in varsayılan olarak seçili getirdiği *"Sayfasından haber almak için ... şirketini takip edin"* kutucuğu otomatik olarak kaldırılır (`uncheck`); adayın akışı yüzlerce şirketin reklamıyla kirlenmez.
-   - Zorunlu sözleşme, gizlilik ve onay kutucukları eksiksiz işaretlenir.
-5. **Dinamik DOM & Etiket Çıkarımı:**
-   - Form elemanlarının etiketleri `aria-label`, `<label for="...">`, parent `fb-dash-form-element` ve `<legend>` katmanlarından okunarak hiçbir soru yanıtsız bırakılmaz.
+   - Net aylık ve yıllık maaş beklentileri (TL ve USD) `cv_profile.yaml` üzerinden dinamik okunur; aralık menülerinde en yakın bant seçilir.
+   - *"2027 yılı için ücret beklentiniz"* gibi yıl ifadesi içeren ücret soruları deneyim yılıyla karıştırılmadan doğrudan maaş sorusu olarak sınıflandırılır.
+4. **Özel Uygunluk, Beyan ve Çalışma Modeli Soruları:**
+   - Geçmiş çalışma (*worked for us before*), akraba/tanıdık (*related to or know anyone*) ve adli sicil/mahkeme/polis soruları otomatik olarak **`No / Hayır`** yanıtlanır.
+   - Doğruluk beyanı (*I certify that the information...*) ile hibrit/ofis çalışma modeli sorularına **`Yes / Evet`** verilir.
+5. **Feed Koruması & React Doğrulama Senkronizasyonu:**
+   - LinkedIn'in varsayılan olarak seçili getirdiği *"şirketi takip edin"* kutucuğu otomatik kaldırılır (`uncheck`); zorunlu sözleşme/onay kutucukları işaretlenir.
+   - Kontrollü React radio ve checkbox alanlarına gerçek `click` olayı gönderilir; doğrulama hatası sürerse sistem bir kez otomatik `resync` + yeniden deneme yapar.
+6. **Dinamik DOM & Etiket Çıkarımı:**
+   - Form elemanlarının etiketleri `aria-labelledby`, `<label for="...">`, parent kapsayıcılar ve `<legend>` katmanlarından okunarak jenerik `aria-label` çakışmaları engellenir.
 
 ---
 
@@ -83,8 +90,9 @@ job-radar/
 │   │   ├── scorer.py               # Hibrit skorlama algoritması (Regex + NLP)
 │   │   └── scoring_service.py      # Servis katmanı ve bağımlılık yönetimi
 │   ├── clients/                    # Harici Entegrasyonlar ve Botlar
-│   │   ├── easy_apply_client.py    # Playwright LinkedIn Easy Apply otomasyon istemcisi
-│   │   ├── email_client.py         # SMTP/IMAP E-posta başvuru ve gelen kutusu istemcisi
+│   │   ├── easy_apply_client.py    # Playwright LinkedIn Easy Apply & sınıflandırıcı istemci
+│   │   ├── email_client.py         # SMTP E-posta başvuru gönderim istemcisi
+│   │   ├── gmail_tracker.py        # Gmail IMAP yanıt tarama & günlük Easy Apply sayacı
 │   │   ├── jsearch_client.py       # RapidAPI JSearch REST istemcisi
 │   │   ├── kariyer_scraper.py      # Kariyer.net Playwright scraper
 │   │   ├── linkedin_scraper.py     # LinkedIn Playwright stealth scraper
@@ -94,13 +102,16 @@ job-radar/
 │       ├── config.py               # Ortam değişkenleri ve katsayılar
 │       ├── corpus.py               # NLP durak kelimeler ve anahtar kelime havuzu
 │       ├── logger.py               # Türkçe uyumlu merkezi loglama sistemi
+│       ├── quota.py                # Günlük 35 Easy Apply kotası (11:00 sıfırlama + yerel kayıt)
 │       ├── text_norm.py            # Türkçe karakter (İ/ı, Ş/ş) normalizasyonu
 │       └── showcase.py             # Mimari ve SOLID prensipleri sunum aracı
-├── tests/                          # 34 Adet Pytest Birim Testi
+├── tests/                          # 76 Adet Pytest Birim Testi
 ├── cv_suite/                       # Katalog ve Üretilen Sıcak PDF CV'ler
-├── cv_profile.yaml                 # Aday yetkinlik, dil, maaş ve başvuru profili
-├── master_profile.md               # 11 Projelik tek gerçek kaynak (Single Source of Truth)
+├── cv_profile.example.yaml         # Örnek aday profili şablonu
+├── cv_profile.yaml                 # Aday yetkinlik, dil, maaş profili (Gitignore korumalı)
+├── master_profile.md               # Gerçek proje kaynak dosyası (Gitignore korumalı)
 ├── linkedin_state.json             # Oturum çerezleri (Gitignore korumalı)
+├── easy_apply_history.json         # Yerel günlük Easy Apply geçmişi (Gitignore korumalı)
 ├── main.py                         # İnteraktif CLI konsol arayüzü
 ├── requirements.txt                # Python bağımlılıkları
 └── README.md
@@ -137,21 +148,29 @@ Proje kök dizininde bir `.env` dosyası oluşturun:
 
 ```env
 # Google Sheets Entegrasyonu
-GOOGLE_SHEETS_CREDENTIALS_FILE=credentials.json
-GOOGLE_SHEET_NAME=Job Radar
+GOOGLE_CREDENTIALS_FILE=credentials.json
+SPREADSHEET_ID=your_spreadsheet_id
 
 # Gemini AI (Ön yazı üretimi ve soru yanıtlama için)
 GEMINI_API_KEY=your_gemini_api_key
 
 # JSearch API (Opsiyonel)
-RAPIDAPI_KEY=your_rapidapi_key
+JSEARCH_API_KEY=your_jsearch_api_key
 
 # E-Posta Başvurusu ve Yanıt Takibi (Gmail App Password)
-EMAIL_USER=your_email@gmail.com
-EMAIL_PASS=your_gmail_app_password
-SMTP_SERVER=smtp.gmail.com
-SMTP_PORT=587
-IMAP_SERVER=imap.gmail.com
+GMAIL_USER=your_email@gmail.com
+GMAIL_APP_PASSWORD=your_gmail_app_password
+
+# CV Dosya Yolu
+CV_PATH=cv.pdf
+
+# Başvuru Skor, Kota ve Onay Ayarları
+MIN_APPLICATION_SCORE=3.3
+MAX_APPLICATION_SCORE=4.3
+MAX_APPLICATIONS_PER_RUN=15
+DAILY_EASY_APPLY_LIMIT=35
+DAILY_EASY_APPLY_RESET_HOUR=11
+CONFIRM_TIMEOUT_SECONDS=5
 ```
 
 ### 4. Aday Profilinizi Düzenleyin (`cv_profile.yaml`)
@@ -177,8 +196,8 @@ Açılan konsol menüsü:
 
   [TARAMA & VERİ]
   1. Tam çalıştır (Tüm kaynakları tara -> Sheets'e yaz)
-  2. Temiz çalıştır (SİL + Tüm kaynakları tara)
-  3. API'siz çalıştır (LinkedIn + RSS, JSearch yok) ✨ (Önerilen)
+  2. Temiz çalıştır (İşaretlenmemişleri sil + Tüm kaynakları tara)
+  3. API'siz çalıştır (LinkedIn + RSS, JSearch yok)
   4. Sadece API (JSearch)
   5. Dry Run (Konsola yazdır, Sheets'e yazma)
   6. Tabloyu Düzelt (Başlık/Sütun/Tarih/Smart Chips)
@@ -187,18 +206,21 @@ Açılan konsol menüsü:
   7. LinkedIn Oturumu Aç (Tek seferlik session kaydet)
   8. Otonom Başvuru Yap (Easy Apply + E-Posta | Onaylı)
   9. E-posta Yanıtlarını Kontrol Et (Gmail IMAP Sync)
-  10. Çıkış
+  10. Easy Apply Sınıflandır (Başvuru yapmaz -> Easy Apply Yok / Süre Bitti işaretler)
+  11. Çıkış
 ```
 
 ### 🎯 Adım Adım Otonom Başvuru Akışı:
 
 1. **İlk Kurulumda Oturum Açma (Menü 7):**
    - Açılan Chromium penceresinde LinkedIn hesabınıza bir defaya mahsus manuel giriş yapın. Çerezler `linkedin_state.json` içine güvenle kaydedilir; sonraki tüm başvurular bu oturum üzerinden bot engeline takılmadan çalışır.
-2. **Başvuru Pipeline'ı (Menü 8):**
-   - Hedef Skor Aralığını girin (örn: `2.5 - 10.0` veya `3.0 - 5.0`).
-   - Kanal Seçimi yapın (`1. Tümü`, `2. Sadece LinkedIn Easy Apply`, `3. Sadece E-Posta`).
-   - Human-in-the-Loop modunda formların dolduruluşunu tarayıcıda canlı inceleyip `E/H` onayı ile gönderin.
-3. **Gmail Yanıt Takibi (Menü 9):**
+2. **Easy Apply Ön Sınıflandırma (Menü 10 — Önerilen):**
+   - Başvuru yapmadan seçilen skor aralığındaki LinkedIn ilanlarını tarar; `Easy Apply Yok`, `Süre Bitti` ve zaten başvurulmuş (`Başvuruldu`) ilanları tabloda işaretleyerek sonraki oturumlarda zaman kaybını önler.
+3. **Başvuru Pipeline'ı (Menü 8):**
+   - Başlangıçta günlük LinkedIn Easy Apply kullanımı (`X/35`, kalan ve `11:00` sıfırlama saati) gösterilir; limit doluysa 36. deneme yapılmaz.
+   - Hedef Skor Aralığını girin (varsayılan `3.3 - 4.3`) ve Kanal Seçimi yapın (`1. Tümü`, `2. Sadece LinkedIn Easy Apply`, `3. Sadece E-Posta`).
+   - Form hazır olduğunda `✓ Form hazır — Gönderilsin mi? (E | H | B)` sorulur; **`5` saniye** içinde yanıt verilmezse otomatik onaylanır, **`B`** (Bekle) ile geri sayım süresiz durdurulur.
+4. **Gmail Yanıt Takibi (Menü 9):**
    - Şirketlerden gelen ret, mülakat daveti veya alındı e-postalarını tarayarak Google Sheets üzerindeki Durum sütununu otomatik güncelleyin.
 
 ---
@@ -230,15 +252,18 @@ python -m pytest tests/
 ```
 
 ```text
-tests/test_cv_engine.py ........                                    [ 23%]
-tests/test_easy_apply.py ......                                     [ 41%]
-tests/test_email_classifier.py .....                                [ 55%]
-tests/test_email_client.py ...                                      [ 64%]
-tests/test_lang.py .                                                [ 67%]
-tests/test_scorer.py ..                                             [ 73%]
-tests/test_scoring_service.py .........                             [100%]
+tests/test_cv_engine.py ...........                                      [ 14%]
+tests/test_easy_apply.py ........................                        [ 46%]
+tests/test_email_classifier.py .....                                     [ 52%]
+tests/test_email_client.py ...                                           [ 56%]
+tests/test_lang.py .                                                     [ 57%]
+tests/test_quota.py .....                                                [ 64%]
+tests/test_scorer.py ..                                                  [ 67%]
+tests/test_scoring_service.py .........                                  [ 78%]
+tests/test_security.py .......                                           [ 88%]
+tests/test_sheets_client.py .........                                    [100%]
 
-============================= 34 passed in 5.33s =============================
+============================= 76 passed in 56.13s =============================
 ```
 
 ---
@@ -271,6 +296,11 @@ tests/test_scoring_service.py .........                             [100%]
   - Gmail IMAP gelen kutusu tarama ve şirket yanıtlarını çekme.
   - Hibrit E-posta Sınıflandırıcı (Regex + Gemini LLM) ile Mülakat / Ret tespiti.
   - Google Sheets tablosundaki durumları anlık olarak senkronize etme.
+- [x] **v1.0 — Kararlı Easy Apply, Ön Sınıflandırıcı & Günlük 35 Kota Koruması**
+  - LinkedIn kayıtlı 4 katalog CV kartından sıfır upload seçim (`mode: catalog`), React radio/checkbox `click` + otomatik `resync`.
+  - Sadeleştirilmiş `E | H | B` (Bekle) onay akışı ve 5 saniye otomatik onay geri sayımı.
+  - Menü 10 (`Easy Apply Sınıflandır`) ön tarama modu ve Windows IPv4 öncelikli retry'lı Sheets entegrasyonu.
+  - Gmail IMAP + yerel atomik geçmiş (`easy_apply_history.json`) ile **günlük 35 LinkedIn Easy Apply** limiti (`11:00` sıfırlama, 36. denemeyi engelleme).
 
 ---
 

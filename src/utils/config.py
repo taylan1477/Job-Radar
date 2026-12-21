@@ -147,8 +147,14 @@ GMAIL_APP_PASSWORD = os.getenv("GMAIL_APP_PASSWORD", "")
 CV_PATH = Path(os.getenv("CV_PATH", "cv.pdf"))
 
 # Başvuru Güvenlik ve Skor Limitleri
-MIN_APPLICATION_SCORE = float(os.getenv("MIN_APPLICATION_SCORE", "2.5"))
-MAX_APPLICATION_SCORE = float(os.getenv("MAX_APPLICATION_SCORE", "10.0"))
+MIN_APPLICATION_SCORE = float(os.getenv("MIN_APPLICATION_SCORE", "3.3"))
+MAX_APPLICATION_SCORE = float(os.getenv("MAX_APPLICATION_SCORE", "4.3"))
 MAX_APPLICATIONS_PER_RUN = int(os.getenv("MAX_APPLICATIONS_PER_RUN", "15"))
-APPLICATION_DELAY_RANGE = (15, 40)  # Human-like saniye aralığı
+DAILY_EASY_APPLY_LIMIT = max(1, int(os.getenv("DAILY_EASY_APPLY_LIMIT", "35")))
+DAILY_EASY_APPLY_RESET_HOUR = int(os.getenv("DAILY_EASY_APPLY_RESET_HOUR", "11")) % 24
+EASY_APPLY_HISTORY_PATH = Path(os.getenv("EASY_APPLY_HISTORY_PATH", "easy_apply_history.json"))
+CONFIRM_TIMEOUT_SECONDS = int(os.getenv("CONFIRM_TIMEOUT_SECONDS", "5"))
+_delay_min = max(0, int(os.getenv("APPLICATION_DELAY_MIN", "5")))
+_delay_max = max(_delay_min, int(os.getenv("APPLICATION_DELAY_MAX", "10")))
+APPLICATION_DELAY_RANGE = (_delay_min, _delay_max)  # Human-like saniye aralığı
 

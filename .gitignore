@@ -8,6 +8,7 @@ credentials.json
 .env
 graphify-out/
 linkedin_state.json
+easy_apply_history.json
 
 # Personal data, resumes, application history & private docs
 cv.pdf

@@ -1,4 +1,4 @@
-# main.py – Job Radar v0.7: Otonom Başvuru & Gmail Takip Pipeline
+# main.py – Job Radar v1.0: Otonom Başvuru & Gmail Takip Pipeline
 
 import time
 import random
@@ -11,7 +11,7 @@ from src.clients.jsearch_client import fetch_all_jsearch_jobs
 from src.clients.linkedin_scraper import fetch_all_linkedin_jobs
 from src.core.scorer import score_job
 from src.clients.sheets_client import (
-    append_jobs, clear_sheet, fix_sheet,
+    _get_sheet, append_jobs, clear_unmarked_jobs, fix_sheet,
     get_eligible_jobs_for_application, update_job_status, get_applied_jobs
 )
 from src.clients.easy_apply_client import LinkedInEasyApplyClient, is_valid_linkedin_url
@@ -22,8 +22,10 @@ from src.core.application_generator import ApplicationGenerator
 from src.core.cv_engine import CVEngine
 from src.utils.config import (
     MIN_APPLICATION_SCORE, MAX_APPLICATION_SCORE, MAX_APPLICATIONS_PER_RUN,
+    DAILY_EASY_APPLY_LIMIT, DAILY_EASY_APPLY_RESET_HOUR,
     APPLICATION_DELAY_RANGE, CV_PATH, GMAIL_USER, GMAIL_APP_PASSWORD
 )
+from src.utils.quota import get_daily_easy_apply_status, record_easy_apply
 from src.utils.logger import setup_logger
 
 # Setup logger and fix Windows encoding
@@ -57,12 +59,12 @@ def show_menu():
     """İnteraktif menüyü gösterir ve kullanıcı seçimini döndürür."""
     print()
     print("=" * 55)
-    print("  Job Radar v0.7 - Otonom Başvuru & Takip Sistemi")
+    print("  Job Radar v1.0 - Otonom Başvuru & Takip Sistemi")
     print("=" * 55)
     print()
     print("  [TARAMA & VERİ]")
     print("  1. Tam çalıştır (Tüm kaynakları tara -> Sheets'e yaz)")
-    print("  2. Temiz çalıştır (SİL + Tüm kaynakları tara)")
+    print("  2. Temiz çalıştır (İşaretlenmemişleri sil + Tüm kaynakları tara)")
     print("  3. API'siz çalıştır (LinkedIn + RSS, JSearch yok)")
     print("  4. Sadece API (JSearch)")
     print("  5. Dry Run (Konsola yazdır, Sheets'e yazma)")
@@ -72,12 +74,13 @@ def show_menu():
     print("  7. LinkedIn Oturumu Aç (Tek seferlik session kaydet)")
     print("  8. Otonom Başvuru Yap (Easy Apply + E-Posta | Onaylı)")
     print("  9. E-posta Yanıtlarını Kontrol Et (Gmail IMAP Sync)")
-    print("  10. Çıkış")
+    print("  10. Easy Apply Sınıflandır (Başvuru yapmaz -> Easy Apply Yok / Süre Bitti işaretler)")
+    print("  11. Çıkış")
     print()
 
-    valid_choices = [str(i) for i in range(1, 11)]
+    valid_choices = [str(i) for i in range(1, 12)]
     while True:
-        selection = input("  Seçiminiz (1-10): ").strip()
+        selection = input("  Seçiminiz (1-11): ").strip()
         if selection in valid_choices:
             return selection
         print("  Geçersiz seçim, lütfen tekrar deneyin.")
@@ -94,10 +97,10 @@ def run_pipeline(dry_run=False, clear=False, sources=None):
     print(f"  Kaynaklar: {', '.join(sorted(sources))}")
     print("=" * 60)
 
-    # -- 0. Sheet temizleme --
+    # -- 0. Sheet temizleme (yalnızca işaretlenmemiş ilanları sil, işaretlileri koru) --
     if clear and not dry_run:
-        print("\n[INFO] Eski veriler temizleniyor...\n")
-        clear_sheet()
+        print("\n[INFO] İşaretlenmemiş eski ilanlar temizleniyor (işaretliler korunuyor)...\n")
+        clear_unmarked_jobs()
 
     # -- 1. İlanları çek --
     all_jobs = []
@@ -183,19 +186,46 @@ def run_linkedin_login():
     client.save_session_interactively()
 
 
+def _print_daily_limit_warning(used: int, limit: int, next_reset) -> None:
+    print("\n" + "=" * 60)
+    print(f"  [GÜNLÜK LİMİT] LinkedIn günlük Easy Apply kotasına ulaşıldı ({used}/{limit})!")
+    print(f"  {limit + 1}. Easy Apply denenmeyecek.")
+    print(f"  Kota sıfırlanma zamanı: {next_reset.strftime('%d.%m.%Y %H:%M')}")
+    print("=" * 60)
+
+
 def run_autonomous_applications():
     """
     Otonom Başvuru Yürütücüsü (LinkedIn Easy Apply + E-Posta).
     Human-in-the-loop: Kullanıcı onayıyla başvuruları tamamlar.
     """
+    quota_status = get_daily_easy_apply_status()
+    daily_ea_used = quota_status["used"]
+    daily_ea_limit = quota_status["limit"]
+    daily_ea_remaining = quota_status["remaining"]
+    daily_next_reset = quota_status["next_reset"]
+
     print("\n" + "=" * 60)
     print("  Otonom Başvuru Pipeline (Human-in-the-Loop)")
     print("=" * 60)
 
-    # Dinamik CV Motoru (Mod 1 Katalog + Mod 2 JIT PDF)
-    print("  [BİLGİ] Dinamik CV Motoru aktif (Mod 1 Katalog + Mod 2 JIT PDF)")
+    # Dinamik CV Motoru
+    cv_engine = CVEngine()
+    cv_mode_cfg = str(cv_engine.profile.get("cv_preferences", {}).get("mode") or "hybrid").strip().lower()
+    if cv_mode_cfg == "catalog":
+        print("  [BİLGİ] Dinamik CV Motoru aktif (Mod 1 Katalog Eşleme - LinkedIn kayıtlı CV seçimi, Sıfır Upload)")
+    elif cv_mode_cfg == "tailored":
+        print("  [BİLGİ] Dinamik CV Motoru aktif (Mod 2 İlana Özel Sıcak JIT PDF)")
+    else:
+        print("  [BİLGİ] Dinamik CV Motoru aktif (Hibrit: Mod 1 Katalog + Mod 2 JIT PDF)")
     print(f"  [BİLGİ] Varsayılan Skor Aralığı: {MIN_APPLICATION_SCORE} - {MAX_APPLICATION_SCORE}")
     print(f"  [BİLGİ] Güvenlik Kotası (Oturum başına): Maks {MAX_APPLICATIONS_PER_RUN} başvuru")
+    print(
+        f"  [BİLGİ] Günlük LinkedIn Easy Apply: {daily_ea_used}/{daily_ea_limit} "
+        f"(Kalan: {daily_ea_remaining} | Sıfırlanma: {daily_next_reset.strftime('%d.%m %H:%M')})"
+    )
+    if daily_ea_remaining == 0:
+        print("  [UYARI] Günlük LinkedIn Easy Apply limiti doldu! Yeni Easy Apply denenmeyecek.")
     print("=" * 60)
 
     # Kullanıcı isterse anlık özel skor aralığı belirleyebilir (örn: 3.0-4.5 veya sadece ENTER)
@@ -240,59 +270,106 @@ def run_autonomous_applications():
         eligible_jobs = [j for j in eligible_jobs if not is_valid_linkedin_url(j.get("link", ""))]
         print(f"  [FİLTRE] Sadece Harici/E-posta ilanları seçildi ({len(eligible_jobs)} ilan).")
 
+    if daily_ea_used >= daily_ea_limit:
+        if channel_choice == "2":
+            _print_daily_limit_warning(daily_ea_used, daily_ea_limit, daily_next_reset)
+            return
+        if channel_choice != "3":
+            eligible_jobs = [j for j in eligible_jobs if not is_valid_linkedin_url(j.get("link", ""))]
+            _print_daily_limit_warning(daily_ea_used, daily_ea_limit, daily_next_reset)
+            if not eligible_jobs:
+                print("  [BİLGİ] İşlenecek harici/e-posta ilanı da bulunmadığı için oturum sonlandırılıyor.")
+                return
+            print(f"  [BİLGİ] LinkedIn ilanları atlandı; kalan {len(eligible_jobs)} harici/e-posta ilanı işlenecek.")
+
     if not eligible_jobs:
         print("\n  [BİLGİ] Seçilen kanal filtresine uygun ilan bulunamadı.")
         return
 
     # Skora göre azalan sırala (en yüksek skorlu ilanlar ilk sıraya)
     eligible_jobs.sort(key=lambda x: x.get("score", 0), reverse=True)
-    target_jobs = eligible_jobs[:MAX_APPLICATIONS_PER_RUN]
 
     print(f"\n  [BULUNDU] {len(eligible_jobs)} adet başvuruya uygun ilan mevcut.")
-    print(f"  [KOTA] Bu oturumda en yüksek skorlu {len(target_jobs)} ilan işlenecek.\n")
+    print(f"  [KOTA] Bu oturumda {MAX_APPLICATIONS_PER_RUN} başarılı başvuruya ulaşılana kadar ilanlar taranacak.\n")
 
-    easy_client = LinkedInEasyApplyClient(cv_path=CV_PATH)
+    easy_client = LinkedInEasyApplyClient(cv_path=CV_PATH, allow_cv_upload=False)
     email_client = EmailClient(cv_path=CV_PATH)
     generator = ApplicationGenerator()
-    cv_engine = CVEngine()
 
     successful_count = 0
+    daily_limit_warned = False
 
-    for idx, job in enumerate(target_jobs, 1):
-        print("\n" + "-" * 60)
-        print(f"  [{idx}/{len(target_jobs)}] İlan: {job['title']}")
-        print(f"  Firma: {job['company']} | Alan: {job['field']} | Skor: {job['score']}")
-        print(f"  Link: {job['link']}")
-        print("-" * 60)
+    for idx, job in enumerate(eligible_jobs, 1):
+        if successful_count >= MAX_APPLICATIONS_PER_RUN:
+            break
+
+        print("\n" + "─" * 56)
+        print(f"  [{idx}/{len(eligible_jobs)} | Başarılı: {successful_count}/{MAX_APPLICATIONS_PER_RUN}] {job['title']} — {job['company']} ({job['score']:.1f})")
 
         # Dinamik CV Çözümleme (Mod 1 Katalog veya Mod 2 Sıcak JIT PDF)
         selected_cv, cv_mode, cv_reason = cv_engine.resolve_cv_for_job(job)
-        print(f"  [CV STRATEJİSİ] {cv_mode} -> {selected_cv.name}")
-        print(f"                  Gerekçe: {cv_reason}")
+        print(f"  CV: {selected_cv.name}")
 
         link = job.get("link", "")
         applied = False
 
         # --- Kanal 1: LinkedIn Easy Apply ---
         if is_valid_linkedin_url(link):
-            if not easy_client.has_valid_session():
-                print("  [UYARI] LinkedIn session dosyası bulunamadı. Lütfen önce Menü 7'den oturum açın.")
+            if daily_ea_used >= daily_ea_limit:
+                if not daily_limit_warned:
+                    _print_daily_limit_warning(daily_ea_used, daily_ea_limit, daily_next_reset)
+                    daily_limit_warned = True
+                has_remaining_email_jobs = any(
+                    not is_valid_linkedin_url(rem.get("link", ""))
+                    for rem in eligible_jobs[idx:]
+                )
+                if channel_choice == "2" or not has_remaining_email_jobs:
+                    break
                 continue
 
-            print("  [İŞLEM] LinkedIn Easy Apply deneniyor...")
+            if not easy_client.has_valid_session():
+                print("  [UYARI] LinkedIn session dosyası bulunamadı. Lütfen önce Menü 7'den oturum açın.")
+                if channel_choice == "2":
+                    break
+                continue
+
             result = easy_client.apply_to_job(job["link"], dry_run=False, human_in_the_loop=True, cv_path=selected_cv)
 
             if result.get("success") and not result.get("dry_run"):
-                print(f"  [BAŞARILI] {result.get('message')}")
-                update_job_status(job["row_idx"], "Başvuruldu")
+                daily_ea_used += 1
+                record_easy_apply(min_window_count=daily_ea_used)
+                if update_job_status(job["row_idx"], "Başvuruldu"):
+                    print(f"  ✓ Başvuruldu (Satır {job['row_idx']} güncellendi | Günlük EA: {daily_ea_used}/{daily_ea_limit})")
+                else:
+                    print(f"  ⚠ Başvuruldu ama Sheets güncellenemedi (Satır {job['row_idx']} | Günlük EA: {daily_ea_used}/{daily_ea_limit})")
                 applied = True
                 successful_count += 1
+                if daily_ea_used >= daily_ea_limit:
+                    _print_daily_limit_warning(daily_ea_used, daily_ea_limit, daily_next_reset)
+                    daily_limit_warned = True
+                    has_remaining_email_jobs = any(
+                        not is_valid_linkedin_url(rem.get("link", ""))
+                        for rem in eligible_jobs[idx:]
+                    )
+                    if channel_choice == "2" or not has_remaining_email_jobs:
+                        break
+            elif result.get("already_applied"):
+                if update_job_status(job["row_idx"], "Başvuruldu"):
+                    print("  • Zaten başvurulmuş → 'Başvuruldu' işaretlendi (kotadan düşülmedi)")
+                else:
+                    print(f"  ⚠ Zaten başvurulmuş ama Sheets güncellenemedi (Satır {job['row_idx']})")
             elif result.get("is_expired"):
-                print(f"  [SÜRE BİTTİ] {result.get('reason')}")
                 update_job_status(job["row_idx"], "Süre Bitti")
-                print("  [GÜNCELLENDİ] Tablodaki durum 'Süre Bitti' olarak kaydedildi.")
+                print("  • Süre Bitti olarak işaretlendi")
+            elif result.get("no_easy_apply") or result.get("is_external"):
+                update_job_status(job["row_idx"], "Easy Apply Yok")
+                print("  • Easy Apply Yok olarak işaretlendi (kotadan düşülmedi)")
+            elif result.get("session_expired"):
+                print(f"  [OTURUM BİTTİ] {result.get('reason')}")
+                if channel_choice == "2":
+                    break
             else:
-                print(f"  [ATLANDI/İPTAL] {result.get('reason', 'Başvuru tamamlanamadı.')}")
+                print(f"  • Atlandı: {result.get('reason', 'Başvuru tamamlanamadı.')}")
 
         # --- Kanal 2: İK E-Posta Başvurusu ---
         else:
@@ -330,16 +407,16 @@ def run_autonomous_applications():
                 print("  [ATLANDI] İlanda başvuru e-postası bulunamadı.")
 
         # Başvuru yapıldıysa human-like bekleme (LinkedIn güvenlik önlemi)
-        if applied and idx < len(target_jobs):
+        if applied and successful_count < MAX_APPLICATIONS_PER_RUN and idx < len(eligible_jobs):
             delay = random.randint(APPLICATION_DELAY_RANGE[0], APPLICATION_DELAY_RANGE[1])
-            print(f"  [GÜVENLİK BEKLEMESİ] {delay} saniye bekleniyor...")
-            for s in range(delay, 0, -5):
-                print(f"    Kalan süre: {s}s...", end="\r")
-                time.sleep(min(5, s))
-            print("    Hazır.                             ")
+            for s in range(delay, 0, -1):
+                print(f"\r  Sonraki ilan için bekleniyor: {s:2d}s... ", end="", flush=True)
+                time.sleep(1)
+            print("\r                                         \r", end="", flush=True)
 
     print("\n" + "=" * 60)
     print(f"  Otonom Başvuru Oturumu Tamamlandı! Başarılı Başvuru: {successful_count}")
+    print(f"  Günlük LinkedIn Easy Apply: {daily_ea_used}/{daily_ea_limit}")
     print("=" * 60 + "\n")
 
 
@@ -420,6 +497,109 @@ def run_gmail_sync():
     print("=" * 60 + "\n")
 
 
+def run_easy_apply_classifier():
+    """
+    Başvuru yapmadan tablodaki LinkedIn ilanlarını tek tarayıcı oturumunda tarar;
+    Easy Apply Yok, Süre Bitti ve Başvuruldu durumlarını Google Sheets'e işler.
+    """
+    print("\n" + "=" * 60)
+    print("  LinkedIn Easy Apply Sınıflandırıcı (Başvuru Yapılmaz)")
+    print("=" * 60)
+
+    range_input = input(
+        f"  Taranacak Skor Aralığı [Min-Maks, varsayılan {MIN_APPLICATION_SCORE}-{MAX_APPLICATION_SCORE}, tümü için 0-10]: "
+    ).strip()
+    min_score = MIN_APPLICATION_SCORE
+    max_score = MAX_APPLICATION_SCORE
+    if range_input:
+        try:
+            parts = [p.strip().replace(",", ".") for p in re.split(r"[-–\s]+", range_input) if p.strip()]
+            if len(parts) == 1:
+                min_score = float(parts[0])
+            elif len(parts) >= 2:
+                min_score = float(parts[0])
+                max_score = float(parts[1])
+        except ValueError:
+            print(f"  [UYARI] Geçersiz giriş, varsayılan ({min_score}-{max_score}) kullanılıyor.")
+
+    if min_score > max_score:
+        min_score, max_score = max_score, min_score
+
+    limit_input = input("  Maksimum taranacak ilan sayısı [varsayılan Tümü]: ").strip()
+    max_items = None
+    if limit_input:
+        try:
+            parsed = int(limit_input)
+            if parsed > 0:
+                max_items = parsed
+        except ValueError:
+            print("  [UYARI] Geçersiz sayı, tüm ilanlar taranacak.")
+
+    eligible_jobs = get_eligible_jobs_for_application(min_score=min_score, max_score=max_score)
+    linkedin_jobs = [j for j in eligible_jobs if is_valid_linkedin_url(j.get("link", ""))]
+    linkedin_jobs.sort(key=lambda x: x.get("score", 0), reverse=True)
+    if max_items:
+        linkedin_jobs = linkedin_jobs[:max_items]
+
+    if not linkedin_jobs:
+        print("\n  [BİLGİ] Sınıflandırılacak yeni LinkedIn ilanı bulunamadı.")
+        return
+
+    easy_client = LinkedInEasyApplyClient(cv_path=CV_PATH, allow_cv_upload=False)
+    if not easy_client.has_valid_session():
+        print("\n  [UYARI] LinkedIn session dosyası bulunamadı. Lütfen önce Menü 7'den oturum açın.")
+        return
+
+    ws = _get_sheet()
+    if not ws:
+        print("\n  [HATA] Google Sheets bağlantısı kurulamadı.")
+        return
+
+    print(f"\n  [BAŞLIYOR] {len(linkedin_jobs)} LinkedIn ilanı headless modda sınıflandırılacak (Ctrl+C ile durdurulabilir)...\n")
+    progress = {"i": 0}
+    total = len(linkedin_jobs)
+
+    def on_result(job, info):
+        progress["i"] += 1
+        idx = progress["i"]
+        status = info.get("status", "error")
+        row_idx = job["row_idx"]
+        title = job.get("title", "")[:55]
+        score = job.get("score", 0)
+
+        if status == "easy_apply":
+            print(f"  [{idx}/{total}] [EASY APPLY VAR]   [{score:.1f}] {title} (Menü 8'e hazır)")
+        elif status == "no_easy_apply":
+            update_job_status(row_idx, "Easy Apply Yok", worksheet=ws)
+            print(f"  [{idx}/{total}] [EASY APPLY YOK]   [{score:.1f}] {title}")
+        elif status == "expired":
+            update_job_status(row_idx, "Süre Bitti", worksheet=ws)
+            print(f"  [{idx}/{total}] [SÜRE BİTTİ]       [{score:.1f}] {title}")
+        elif status == "already_applied":
+            update_job_status(row_idx, "Başvuruldu", worksheet=ws)
+            print(f"  [{idx}/{total}] [BAŞVURULMUŞ]      [{score:.1f}] {title}")
+        elif status == "unknown":
+            print(f"  [{idx}/{total}] [BELİRSİZ/ATLANDI] [{score:.1f}] {title} -> {info.get('reason', '')[:80]}")
+        elif status == "rate_limited":
+            print(f"\n  [HIZ SINIRI / DURDURULDU] {info.get('reason')}")
+        elif status == "session_expired":
+            print(f"\n  [OTURUM BİTTİ] {info.get('reason')}")
+        else:
+            print(f"  [{idx}/{total}] [HATA]             [{score:.1f}] {title} -> {info.get('reason', '')[:80]}")
+
+    summary = easy_client.classify_jobs(linkedin_jobs, on_result=on_result, headless=True)
+
+    print("\n" + "=" * 60)
+    print("  Sınıflandırma Tamamlandı!" + (" (Kullanıcı durdurdu)" if summary.get("interrupted") else (" (Hız sınırı koruması)" if summary.get("rate_limited") else "")))
+    print(f"    Easy Apply Var   : {summary.get('easy_apply', 0)}")
+    print(f"    Easy Apply Yok   : {summary.get('no_easy_apply', 0)}")
+    print(f"    Süre Bitti       : {summary.get('expired', 0)}")
+    print(f"    Zaten Başvurulmuş: {summary.get('already_applied', 0)}")
+    print(f"    Belirsiz/Atlanan : {summary.get('unknown', 0)}")
+    print(f"    Hata             : {summary.get('errors', 0)}")
+    print("=" * 60 + "\n")
+
+
 if __name__ == "__main__":
     menu_choice = show_menu()
 
@@ -433,7 +613,8 @@ if __name__ == "__main__":
         "7": run_linkedin_login,
         "8": run_autonomous_applications,
         "9": run_gmail_sync,
-        "10": lambda: print("\nÇıkış yapılıyor...\n")
+        "10": run_easy_apply_classifier,
+        "11": lambda: print("\nÇıkış yapılıyor...\n")
     }
 
     if menu_choice in actions:

@@ -3,6 +3,8 @@
 import sys
 import io
 import re
+import socket
+import time
 import gspread
 from datetime import datetime
 from urllib.parse import urlparse
@@ -11,6 +13,13 @@ from gspread_formatting import format_cell_range, cellFormat, textFormat, number
 from gspread.utils import rowcol_to_a1
 
 from src.utils.config import CREDENTIALS_FILE, SPREADSHEET_ID
+
+# Windows'ta zaman zaman zaman aşımına uğrayan IPv6 rotalarını atlamak için IPv4 tercih et
+try:
+    import urllib3.util.connection as _urllib3_cn
+    _urllib3_cn.allowed_gai_family = lambda: socket.AF_INET
+except Exception:
+    pass
 
 # Windows konsol encoding fix
 if sys.platform == "win32":
@@ -52,11 +61,10 @@ STATUS_OPTIONS = [
     "Favori",
     "Başvuruldu",
     "Reddedildi",
-    "Görüşmede",
-    "Mülakat",
     "İşe Alındı",
     "Süre Bitti",
     "Ulaşılamaz",
+    "Easy Apply Yok",
 ]
 
 
@@ -111,26 +119,37 @@ def _extract_url(cell_value):
     return cell_value
 
 
-def _get_sheet():
-    """Google Sheet worksheet nesnesini dondurur."""
+def _get_sheet(retries: int = 3):
+    """Google Sheet worksheet nesnesini dondurur (geçici ağ zaman aşımlarında yeniden dener)."""
     if not SPREADSHEET_ID:
         print("[HATA] SPREADSHEET_ID tanımlanmamış. Lütfen .env dosyasına SPREADSHEET_ID ekleyin.")
         return None
-    try:
-        creds = Credentials.from_service_account_file(CREDENTIALS_FILE, scopes=SCOPES)
-        gc = gspread.authorize(creds)
-        sh = gc.open_by_key(SPREADSHEET_ID)
-        worksheet = sh.sheet1
 
-        first_row = worksheet.row_values(1)
-        if not first_row:
-            worksheet.append_row(HEADER, value_input_option="USER_ENTERED")
+    transient_tokens = ("timed out", "timeout", "connection", "temporarily", "remote end closed")
+    for attempt in range(1, max(1, retries) + 1):
+        try:
+            creds = Credentials.from_service_account_file(CREDENTIALS_FILE, scopes=SCOPES)
+            gc = gspread.authorize(creds)
+            sh = gc.open_by_key(SPREADSHEET_ID)
+            worksheet = sh.sheet1
 
-        return worksheet
+            first_row = worksheet.row_values(1)
+            if not first_row:
+                worksheet.append_row(HEADER, value_input_option="USER_ENTERED")
 
-    except Exception as e:
-        print(f"[HATA] Google Sheets baglanti hatasi: {e}")
-        return None
+            return worksheet
+
+        except Exception as e:
+            is_transient = (
+                isinstance(e, (TimeoutError, ConnectionError, OSError))
+                or any(tok in str(e).lower() for tok in transient_tokens)
+            )
+            if attempt < retries and is_transient:
+                print(f"[UYARI] Google Sheets bağlantı zaman aşımı (deneme {attempt}/{retries}), tekrar deneniyor...")
+                time.sleep(attempt)
+                continue
+            print(f"[HATA] Google Sheets baglanti hatasi: {e}")
+            return None
 
 
 def get_existing_entries(worksheet=None):
@@ -197,13 +216,130 @@ def clear_sheet():
         return False
 
 
+def clear_unmarked_jobs():
+    """Durum sütunu boş (işaretlenmemiş) ilanları siler; işaretli tüm ilanları korur."""
+    worksheet = _get_sheet()
+    if not worksheet:
+        return False
+
+    try:
+        records = worksheet.get_all_values(value_render_option="FORMULA")
+        if len(records) <= 1:
+            print("  [INFO] Sheet zaten bos.")
+            return True
+
+        header = records[0]
+        title_idx = -1
+        company_idx = -1
+        durum_idx = -1
+        link_idx = -1
+        score_idx = -1
+        for i, h in enumerate(header):
+            hl = str(h).strip().lower()
+            if "başlık" in hl or "title" in hl:
+                title_idx = i
+            elif "firma" in hl or "company" in hl:
+                company_idx = i
+            elif "durum" in hl or "status" in hl:
+                durum_idx = i
+            elif "link" in hl:
+                link_idx = i
+            elif "skor" in hl or "score" in hl:
+                score_idx = i
+
+        if title_idx == -1:
+            title_idx = 0
+        if company_idx == -1:
+            company_idx = 1
+        if durum_idx == -1:
+            durum_idx = 8
+        if link_idx == -1:
+            link_idx = 6
+        if score_idx == -1:
+            score_idx = 5
+
+        kept_rows = []
+        for row in records[1:]:
+            has_status = len(row) > durum_idx and str(row[durum_idx]).strip() != ""
+            has_identity = any(
+                len(row) > idx and str(row[idx]).strip() != ""
+                for idx in (title_idx, company_idx, link_idx)
+            )
+            if has_status and has_identity:
+                kept_rows.append(row)
+
+        total_rows = len(records) - 1
+        removed_count = total_rows - len(kept_rows)
+
+        if removed_count == 0:
+            print(f"  [INFO] Silinecek işaretlenmemiş ilan bulunamadı ({len(kept_rows)} işaretli ilan korundu).")
+            return True
+
+        num_cols = max(len(HEADER), len(header))
+        end_col = "".join(ch for ch in rowcol_to_a1(1, num_cols) if ch.isalpha())
+
+        cleaned_kept_rows = []
+        for row in kept_rows:
+            padded = list(row[:num_cols]) + [""] * max(0, num_cols - len(row))
+            cleaned_row = []
+            for col_i, cell in enumerate(padded):
+                if col_i == link_idx:
+                    cleaned_row.append(_make_hyperlink(cell))
+                elif col_i == score_idx:
+                    if isinstance(cell, (int, float)):
+                        cleaned_row.append(str(cell).replace(".", ","))
+                    else:
+                        cleaned_row.append(_sanitize_cell_value(cell))
+                else:
+                    cleaned_row.append(_sanitize_cell_value(cell))
+            cleaned_kept_rows.append(cleaned_row)
+
+        # Frozen 1. satırla güvenli silme: önce tüm veri aralığını temizle
+        worksheet.batch_clear([f"A2:{end_col}{len(records)}"])
+
+        if cleaned_kept_rows:
+            worksheet.update(
+                range_name=f"A2:{end_col}{len(cleaned_kept_rows) + 1}",
+                values=cleaned_kept_rows,
+                value_input_option="USER_ENTERED",
+            )
+
+        print(f"  [OK] {removed_count} işaretlenmemiş ilan silindi, {len(cleaned_kept_rows)} işaretli ilan korundu.")
+        return True
+
+    except Exception as e:
+        print(f"[HATA] İşaretlenmemiş ilanları temizleme hatası: {e}")
+        return False
+
+
 def append_jobs(jobs):
-    """İlanlari Google Sheets'e toplu ekler. (eklenen, duplicate) tuple dondurur."""
+    """İlanlari Google Sheets'e mevcut satırların sonrasına ekler. (eklenen, duplicate) tuple dondurur."""
     worksheet = _get_sheet()
     if not worksheet:
         return 0, 0
 
-    existing = get_existing_entries(worksheet)
+    try:
+        records = worksheet.get_all_values(value_render_option="FORMULA")
+    except Exception as e:
+        print(f"[HATA] Mevcut kayitlar okunamadi: {e}")
+        return 0, 0
+
+    existing = set()
+    if len(records) > 1:
+        header = records[0]
+        link_idx = -1
+        for i, h in enumerate(header):
+            if str(h).strip().lower() == "link":
+                link_idx = i
+                break
+        if link_idx == -1:
+            link_idx = 6
+        for row in records[1:]:
+            if len(row) > link_idx and row[link_idx]:
+                url = _extract_url(str(row[link_idx]))
+                if url:
+                    existing.add(url)
+
     rows_to_add = []
     duplicates = 0
 
@@ -213,6 +349,7 @@ def append_jobs(jobs):
             duplicates += 1
             continue
 
+        existing.add(link)
         # Kaynak (source) artalana yazilmiyor
         rows_to_add.append([
             _sanitize_cell_value(job.get("title", "")),
@@ -230,8 +367,21 @@ def append_jobs(jobs):
         return 0, duplicates
 
     try:
-        worksheet.append_rows(rows_to_add, value_input_option="USER_ENTERED")
-        print(f"  [OK] {len(rows_to_add)} satir toplu eklendi.")
+        # values:append OVERWRITE riskini önlemek için deterministik satır aralığına yaz
+        last_row = max(1, len(records))
+        next_row = last_row + 1
+        end_row = next_row + len(rows_to_add) - 1
+
+        current_row_count = getattr(worksheet, "row_count", 0)
+        if isinstance(current_row_count, int) and end_row > current_row_count:
+            worksheet.add_rows(end_row - current_row_count)
+
+        worksheet.update(
+            range_name=f"A{next_row}:I{end_row}",
+            values=rows_to_add,
+            value_input_option="USER_ENTERED",
+        )
+        print(f"  [OK] {len(rows_to_add)} satir toplu eklendi (A{next_row}:I{end_row}).")
     except Exception as e:
         print(f"  [HATA] Toplu ekleme basarisiz: {e}")
         return 0, duplicates
@@ -326,11 +476,13 @@ def apply_conditional_formatting(worksheet, num_rows):
 
         # Emerald Forest: Biraz daha derinliği olan, güven veren bir yeşil.
         color_bright_green = {"red": 0.12, "green": 0.28, "blue": 0.20}
+        # Slate Blue: Easy Apply olmayan ilanlar için nötr/koyu gri-mavi ton.
+        color_slate = {"red": 0.25, "green": 0.27, "blue": 0.32}
         # Durum Gecerlilik Listesi (Spelling kontrolu)
         # Red: "Reddedildi", "Ulaşılamaz", "Süre Bitti"
         # Pale Green: "Başvuruldu"
         # Yellow: "Favori"
-        # Bright Green: "İşe Alındı", "Mülakat", "Görüşmede"
+        # Bright Green: "İşe Alındı"
 
         requests = []
         
@@ -373,6 +525,9 @@ def apply_conditional_formatting(worksheet, num_rows):
         # Kirmizi Grup
         for s in ["Reddedildi", "Ulaşılamaz", "Süre Bitti"]:
             requests.append(add_single_rule(s, color_red))
+
+        # Easy Apply Yok
+        requests.append(add_single_rule("Easy Apply Yok", color_slate))
         
         # Basvuruldu
         requests.append(add_single_rule("Başvuruldu", color_pale_green))
@@ -381,7 +536,7 @@ def apply_conditional_formatting(worksheet, num_rows):
         requests.append(add_single_rule("Favori", color_yellow))
         
         # Yesil Grup
-        for s in ["İşe Alındı", "Mülakat", "Görüşmede"]:
+        for s in ["İşe Alındı"]:
             requests.append(add_single_rule(s, color_bright_green))
 
         worksheet.spreadsheet.batch_update({"requests": requests})
@@ -592,8 +747,11 @@ def fix_sheet():
         
         # 9 sutun (I)
         last_col = "I"
-        worksheet.update(f"A1:{last_col}{len(new_data)}",
-                         new_data, value_input_option="USER_ENTERED")
+        worksheet.update(
+            range_name=f"A1:{last_col}{len(new_data)}",
+            values=new_data,
+            value_input_option="USER_ENTERED",
+        )
 
         # Fazla sutunlari sil
         if worksheet.col_count > 9:
@@ -628,7 +786,7 @@ def get_eligible_jobs_for_application(min_score: float = 2.5, max_score: float =
             return []
 
         eligible_jobs = []
-        already_applied_statuses = {"başvuruldu", "mülakat", "görüşmede", "işe alındı", "reddedildi", "süre bitti", "ulaşılamaz"}
+        already_applied_statuses = {"başvuruldu", "mülakat", "görüşmede", "işe alındı", "reddedildi", "süre bitti", "ulaşılamaz", "easy apply yok"}
 
         for i, row in enumerate(rows[1:], start=2):
             if len(row) < 7:
@@ -674,7 +832,7 @@ def get_eligible_jobs_for_application(min_score: float = 2.5, max_score: float =
         return []
 
 
-def update_job_status(row_idx: int, status: str) -> bool:
+def update_job_status(row_idx: int, status: str, worksheet=None) -> bool:
     """Belirtilen satırdaki ilanın 'Durum' (I sütunu) hücresini günceller."""
     if not isinstance(row_idx, int) or isinstance(row_idx, bool) or row_idx < 2:
         print(f"[HATA] Geçersiz satır indeksi: {row_idx}")
@@ -683,17 +841,48 @@ def update_job_status(row_idx: int, status: str) -> bool:
         print(f"[HATA] İzin verilmeyen Durum değeri reddedildi: {status!r}")
         return False
 
-    worksheet = _get_sheet()
+    if worksheet is None:
+        worksheet = _get_sheet()
     if not worksheet:
         return False
 
-    try:
-        cell_a1 = f"I{row_idx}"
-        worksheet.update(cell_a1, [[status]], value_input_option="USER_ENTERED")
-        return True
-    except Exception as e:
-        print(f"[HATA] Durum güncellenemedi (Satır {row_idx}): {e}")
-        return False
+    cell_a1 = f"I{row_idx}"
+    transient_tokens = ("429", "quota", "timed out", "timeout", "connection", "temporarily", "remote end closed")
+    for attempt in range(1, 4):
+        try:
+            worksheet.update(
+                range_name=cell_a1,
+                values=[[status]],
+                value_input_option="USER_ENTERED",
+            )
+            return True
+        except Exception as e:
+            err_msg = str(e).lower()
+            if "data validation" in err_msg or "violates" in err_msg:
+                try:
+                    raw_row_count = getattr(worksheet, "row_count", row_idx)
+                    num_rows = max(row_idx, raw_row_count if isinstance(raw_row_count, int) else row_idx)
+                    set_status_validation(worksheet, num_rows)
+                    worksheet.update(
+                        range_name=cell_a1,
+                        values=[[status]],
+                        value_input_option="USER_ENTERED",
+                    )
+                    return True
+                except Exception as retry_err:
+                    print(f"[HATA] Durum güncellenemedi (Satır {row_idx}, retry): {retry_err}")
+                    return False
+            is_transient = (
+                isinstance(e, (TimeoutError, ConnectionError, OSError))
+                or any(tok in err_msg for tok in transient_tokens)
+            )
+            if attempt < 3 and is_transient:
+                print(f"[UYARI] Durum yazma geçici hatası (Satır {row_idx}, deneme {attempt}/3), tekrar deneniyor...")
+                time.sleep(2 * attempt)
+                continue
+            print(f"[HATA] Durum güncellenemedi (Satır {row_idx}): {e}")
+            return False
+    return False
 
 
 def get_applied_jobs():

@@ -5,6 +5,8 @@ import logging
 from pathlib import Path
 from typing import Dict, Any, Optional, List
 
+from src.utils.text_norm import normalize_tr
+
 try:
     from google import genai
     from google.genai import types
@@ -102,9 +104,18 @@ class ApplicationGenerator:
         return {"subject": subject, "body": body}
 
     def _match_option(self, options: List[str], preferred_keywords: List[str], default_index: int = 0) -> str:
-        """Seçenekler listesi içinde anahtar kelimelere en uygun olanını bulur."""
+        """Seçenekler listesi içinde anahtar kelimelere en uygun olanını bulur (tam -> kelime sınırı -> alt metin)."""
         for kw in preferred_keywords:
             kw_clean = kw.lower().strip()
+            if not kw_clean:
+                continue
+            for opt in options:
+                if opt.lower().strip() == kw_clean:
+                    return opt
+            pattern = r"(?<!\w)" + re.escape(kw_clean) + r"(?!\w)"
+            for opt in options:
+                if re.search(pattern, opt.lower()):
+                    return opt
             for opt in options:
                 if kw_clean in opt.lower():
                     return opt
@@ -112,13 +123,56 @@ class ApplicationGenerator:
             return options[default_index]
         return options[0] if options else ""
 
+    @staticmethod
+    def is_salary_question(question: str) -> bool:
+        """Sorunun maaş/ücret beklentisi sorusu olup olmadığını kontrol eder."""
+        q = normalize_tr(question or "")
+        if not q:
+            return False
+        q_ascii = q.translate(str.maketrans("çğıöşü", "cgiosu"))
+        keywords = (
+            "ücret", "ucret", "maaş", "maas", "salary", "compensation", "wage", "pay rate",
+            "aylık beklenti", "aylik beklenti", "yıllık beklenti", "yillik beklenti",
+            "net beklenti", "brüt beklenti", "brut beklenti", "maddi beklenti", "gelir beklenti",
+        )
+        return any(k in q or k in q_ascii for k in keywords)
+
+    @staticmethod
+    def is_years_question(question: str) -> bool:
+        """Sorunun deneyim/tecrübe yılı sorusu olup olmadığını Türkçe karakter uyumlu kontrol eder."""
+        if ApplicationGenerator.is_salary_question(question):
+            return False
+        q = normalize_tr(question or "")
+        if not q:
+            return False
+        phrases = (
+            "kaç yıl", "kaç yıllık", "how many years", "how many yrs",
+            "deneyim yılı", "deneyim süresi", "tecrübe yılı", "tecrübe süresi",
+            "years of experience", "yıl deneyim", "years of work experience",
+            "year of experience", "kaç sene",
+        )
+        if any(ph in q for ph in phrases):
+            return True
+        return (
+            any(w in q for w in ("yıl", "yil", "year", "yrs", "sene"))
+            and any(w in q for w in ("deneyim", "experience", "tecrübe", "tecrube"))
+        )
+
+    @staticmethod
+    def _is_zero_value(val: Any) -> bool:
+        """Değerin '0', '0.0', '0 yıl', '0 years' gibi sıfır bir deneyim yanıtı olup olmadığını sınar."""
+        s = normalize_tr(str(val or "")).strip()
+        if not s:
+            return False
+        return bool(re.fullmatch(r"0+([.,]0+)?(\s*(yıl|yil|yıllık|yillik|years?|yrs?|sene))?", s))
+
     def answer_form_question(self, question: str, options: Optional[List[str]] = None) -> str:
         """
         LinkedIn Easy Apply formlarında çıkan soruları adayın profiline göre akıllıca yanıtlar.
         Örn: 'Kaç yıl Unity deneyiminiz var?', 'Çince yetkinlik seviyeniz?', 'Ankara'da ikamet ediyor musunuz?'
         """
         q_clean = (question or "").strip()
-        q_lower = q_clean.lower()
+        q_lower = normalize_tr(q_clean)
         answers = self.profile.get("common_answers", {})
         exp = self.profile.get("experience_years", {})
         spoken = self.profile.get("spoken_languages", {})
@@ -136,10 +190,7 @@ class ApplicationGenerator:
         # -------------------------------------------------------------
         # DENEYİM YILI KURALI (Kullanıcı Kuralı: Asla '0' yok! Varsa '3', Yoksa '1')
         # -------------------------------------------------------------
-        is_years_question = (
-            any(ph in q_lower for ph in ["kaç yıl", "how many years", "deneyim yılı", "years of experience", "yıl deneyim", "years of work experience", "tecrübe yılı", "year of experience"])
-            or (any(w in q_lower for w in ["yıl", "year"]) and any(w in q_lower for w in ["deneyim", "experience", "tecrübe"]))
-        )
+        is_years = self.is_years_question(q_clean)
 
         known_skills = [
             "unity", "unreal", "game", "oyun", "c#", "csharp", ".net", "dotnet",
@@ -150,12 +201,13 @@ class ApplicationGenerator:
             "otomasyon", "automation", "selenium", "playwright"
         ]
 
-        if is_years_question:
+        if is_years:
             # 1. Öncelikli ve Spesifik Teknoloji Eşleştirmeleri
-            if any(w in q_lower for w in [".net core", "asp.net core", ".net", "dotnet", "asp.net"]):
-                target_val = str(exp.get("dotnet", 1))
-            elif any(w in q_lower for w in ["c#", "csharp"]):
+            # Not: 'C#/.NET' soruları csharp (3) olarak yanıtlanır; saf '.NET Core' soruları 1 kalır.
+            if any(w in q_lower for w in ["c#", "csharp"]):
                 target_val = str(exp.get("csharp", 3))
+            elif any(w in q_lower for w in [".net core", "asp.net core", ".net", "dotnet", "asp.net"]):
+                target_val = str(exp.get("dotnet", 1))
             elif any(w in q_lower for w in ["sql", "database", "veritabanı", "mysql", "postgresql", "mssql", "oracle"]):
                 target_val = str(exp.get("sql", 3))
             elif any(w in q_lower for w in ["unity", "unreal", "game", "oyun"]):
@@ -172,12 +224,15 @@ class ApplicationGenerator:
                 target_val = "1"
 
             # Kullanıcı Kuralı: Asla 0 yıl tecrübe denemez!
-            if target_val == "0":
+            digits = re.findall(r"\d+", str(target_val))
+            if self._is_zero_value(target_val) or (digits and int(digits[0]) <= 0):
                 target_val = "1"
 
             if valid_options:
+                non_zero_opts = [o for o in valid_options if not self._is_zero_value(o)]
+                pool = non_zero_opts or valid_options
                 return self._match_option(
-                    valid_options,
+                    pool,
                     [target_val, "3", "2", "1"],
                     default_index=0
                 )
@@ -267,35 +322,56 @@ class ApplicationGenerator:
             return self.profile.get("personal_info", {}).get("phone", "+90 555 555 5555")
 
         # Maaş ve Ücret Beklentisi (Salary / Compensation)
-        if any(w in q_lower for w in ["ücret", "ucret", "maaş", "maas", "salary", "compensation", "wage", "pay rate"]):
-            # Yıllık Maaş Sorusu
-            if any(w in q_lower for w in ["yıllık", "annual", "yearly"]):
-                if any(w in q_lower for w in ["usd", "$", "eur", "€", "dolar"]):
-                    return "25000"
+        if self.is_salary_question(q_clean):
+            is_fx = any(w in q_lower for w in ["usd", "$", "eur", "€", "dolar", "dollar"])
+            is_annual = any(w in q_lower for w in ["yıllık", "yillik", "annual", "yearly", "per year", "sene başına", "sene basina"])
+            is_hourly = any(w in q_lower for w in ["saatlik", "hourly", "per hour", "hour"])
+
+            # Yıllık Maaş Sorusu (540.000 TL / 14.400 USD)
+            if is_annual:
+                if is_fx:
+                    annual_usd = str(answers.get("salary_expectation_annual_usd", "14400"))
+                    if valid_options:
+                        return self._match_option(
+                            valid_options,
+                            [annual_usd, "14400", "14.400", "14,400", "14k", "15000", "15.000", "12000", "12.000"],
+                            default_index=0,
+                        )
+                    return annual_usd
+                annual_try = str(answers.get("salary_expectation_annual_try", "540000"))
                 if valid_options:
-                    return self._match_option(valid_options, ["420000", "400000", "450000", "350000", "300000"])
-                return "420000"
+                    return self._match_option(
+                        valid_options,
+                        [annual_try, "540000", "540.000", "540k", "550000", "550.000", "500000", "500.000", "600000", "450000"],
+                        default_index=0,
+                    )
+                return annual_try
 
             # Saatlik Ücret Sorusu
-            if any(w in q_lower for w in ["saatlik", "hourly", "per hour", "hour"]):
-                if any(w in q_lower for w in ["usd", "$", "eur", "€", "dolar"]):
+            if is_hourly:
+                if is_fx:
                     return "25"
                 if valid_options:
                     return self._match_option(valid_options, ["200", "250", "150"])
                 return "200"
 
-            # Global / Döviz (USD/EUR) Aylık Maaş
-            if any(w in q_lower for w in ["usd", "$", "eur", "€", "dolar"]):
+            # Global / Döviz (USD/EUR) Aylık Maaş (1.200 USD)
+            if is_fx:
+                monthly_usd = str(answers.get("salary_expectation_usd", "1200"))
                 if valid_options:
-                    return self._match_option(valid_options, ["1500", "2000", "1200", "1000"])
-                return "1500"
+                    return self._match_option(
+                        valid_options,
+                        [monthly_usd, "1200", "1.200", "1,200", "$1200", "1200$", "1000 - 1500", "1000", "1500"],
+                        default_index=0,
+                    )
+                return monthly_usd
 
-            # Standart Türkiye Aylık Maaş Beklentisi (35.000 TL)
-            salary_val = str(answers.get("salary_expectation", "35000"))
+            # Standart Türkiye Aylık Maaş Beklentisi (45.000 TL)
+            salary_val = str(answers.get("salary_expectation", "45000"))
             if valid_options:
                 return self._match_option(
                     valid_options,
-                    ["35000", "35.000", "35k", "30.000 tl -", "30.000 -", "30000 - 40000", "30.000 - 40.000", "35.000 - 45.000", "30.000", "40.000"],
+                    [salary_val, "45000", "45.000", "45k", "40.000 - 50.000", "40000 - 50000", "45.000 - 55.000", "45000 - 55000", "35.000 - 45.000", "45.000 tl", "40.000", "50.000"],
                     default_index=0
                 )
             return salary_val
@@ -315,15 +391,26 @@ class ApplicationGenerator:
                 return self._match_option(valid_options, ["evet", "yes", "authorized"])
             return "Evet"
 
-        if any(w in q_lower for w in ["remote", "uzaktan"]):
+        if any(w in q_lower for w in ["remote", "uzaktan", "evden", "hibrit", "hybrid", "çalışma modeli", "work model"]):
             if valid_options:
                 return self._match_option(valid_options, ["evet", "yes"])
             return "Evet"
 
-        if any(w in q_lower for w in ["ankara", "ikamet", "şehir", "city", "location"]):
+        if any(w in q_lower for w in ["ankara", "ikamet", "şehir", "sehir", "konum", "city", "location"]):
+            city_val = str(self.profile.get("personal_info", {}).get("city", "Ankara") or "Ankara")
+            is_yes_no_q = any(
+                w in q_lower for w in (
+                    "musunuz", "misiniz", "mısınız", "müsünüz",
+                    "do you", "are you", "can you", "will you", "able to commute",
+                )
+            )
             if valid_options:
-                return self._match_option(valid_options, ["evet", "yes", "ankara"])
-            return "Evet"
+                if is_yes_no_q:
+                    return self._match_option(valid_options, ["evet", "yes", city_val.lower(), "ankara"])
+                return self._match_option(valid_options, [city_val.lower(), "ankara", "evet", "yes"])
+            if is_yes_no_q:
+                return "Evet" if any(w in q_lower for w in ("musunuz", "misiniz", "mısınız", "müsünüz", "ikamet")) else "Yes"
+            return city_val
 
         if any(w in q_lower for w in ["askerlik", "military"]):
             if valid_options:
@@ -334,6 +421,58 @@ class ApplicationGenerator:
             if valid_options:
                 return self._match_option(valid_options, ["b", "evet", "yes", "var"])
             return answers.get("driver_license", "B")
+
+        # -------------------------------------------------------------
+        # 2b. Doğruluk Beyanı, Önceki Çalışma, Tanıdık ve Adli Sicil Soruları
+        # (Teknik beceri kontrolünden önce çalışır ki şirket adı kuralı ezmesin)
+        # -------------------------------------------------------------
+        # Doğruluk / Başvuru Onay Beyanı -> YES / Evet
+        if any(ph in q_lower for ph in [
+            "i certify", "certify that the information", "correct to the best of my knowledge",
+            "true and complete", "accurate and complete", "falsify information",
+            "refusing to hire", "bilgilerin doğruluğunu", "doğru ve eksiksiz", "beyan ederim",
+        ]):
+            if valid_options:
+                return self._match_option(valid_options, ["yes", "evet", "true", "onaylıyorum", "kabul"], default_index=0)
+            return "Evet" if any(w in q_lower for w in ("doğru", "beyan", "onay")) else "Yes"
+
+        # Daha önce bu şirkette çalışma -> No / Hayır
+        if (
+            any(ph in q_lower for ph in [
+                "worked for us", "worked for this company", "worked for our",
+                "worked with us", "worked here", "previously worked for",
+                "previously employed", "ever been employed", "former employee",
+                "past employee", "daha önce çalıştınız", "daha önce bizde",
+                "şirketimizde çalıştınız", "kurumumuzda çalıştınız", "eski çalışan",
+            ])
+            or re.search(r"have you (ever )?worked (at|for)\b.+\bbefore", q_lower)
+        ):
+            if valid_options:
+                return self._match_option(valid_options, ["no", "hayır", "hayir"], default_index=len(valid_options) - 1)
+            return "Hayır" if any(w in q_lower for w in ("çalış", "bizde", "şirket", "kurum")) else "No"
+
+        # Şirkette tanıdık / akraba / referans -> No / Hayır
+        if any(ph in q_lower for ph in [
+            "related to", "know anyone", "know anybody", "do you know any",
+            "anyone working", "anyone employed", "family member", "relative working",
+            "relatives working", "friends or family", "personal relationship",
+            "conflict of interest", "referred by", "tanıdığınız", "tanıyor musunuz",
+            "akraba", "yakınınız", "birini tanıyor", "çıkar çatışması",
+        ]):
+            if valid_options:
+                return self._match_option(valid_options, ["no", "hayır", "hayir", "none", "yok"], default_index=len(valid_options) - 1)
+            return "Hayır" if any(w in q_lower for w in ("tanı", "akraba", "yakın", "çıkar")) else "No"
+
+        # Adli sicil / devam eden dava / polis uyarısı -> No / Hayır
+        if any(ph in q_lower for ph in [
+            "convicted", "criminal offence", "criminal offense", "felony",
+            "misdemeanor", "court action", "pending against you", "prosecution",
+            "police", "caution, reprimand", "reprimand", "final warning",
+            "adli sicil", "sabıka", "hüküm giy", "mahkumiyet", "devam eden dava",
+        ]):
+            if valid_options:
+                return self._match_option(valid_options, ["no", "hayır", "hayir"], default_index=len(valid_options) - 1)
+            return "Hayır" if any(w in q_lower for w in ("adli", "sabıka", "hüküm", "mahkum", "dava")) else "No"
 
         # -------------------------------------------------------------
         # 3. Teknik Beceriler ve Deneyim Yılları
@@ -417,7 +556,14 @@ class ApplicationGenerator:
                 raw_ans = (res.text or "").strip().replace('"', '').replace("'", "")
                 llm_ans = " ".join(re.sub(r"[\r\n\x00]+", " ", raw_ans).split())[:200]
                 if valid_options:
-                    return self._match_option(valid_options, [llm_ans], default_index=0)
+                    non_zero_opts = [o for o in valid_options if not self._is_zero_value(o)]
+                    pool = (non_zero_opts or valid_options) if is_years else valid_options
+                    ans = self._match_option(pool, [llm_ans], default_index=0)
+                    if is_years and self._is_zero_value(ans):
+                        return non_zero_opts[0] if non_zero_opts else "1"
+                    return ans
+                if is_years and self._is_zero_value(llm_ans):
+                    return "1"
                 return llm_ans
             except Exception as e:
                 logger.debug(f"Gemini form yanıtı hatası: {e}")
@@ -426,10 +572,13 @@ class ApplicationGenerator:
         # 5. Son Güvenli Fallback
         # -------------------------------------------------------------
         if valid_options:
+            if is_years:
+                non_zero_opts = [o for o in valid_options if not self._is_zero_value(o)]
+                return non_zero_opts[0] if non_zero_opts else "1"
             # Evet / Yes seçeneği varsa onu tercih et
             return self._match_option(valid_options, ["evet", "yes", "true"], default_index=0)
 
-        if any(w in q_lower for w in ["kaç yıl", "how many years", "deneyim yılı", "years of experience"]):
+        if is_years:
             return "1"
 
         return "Evet"

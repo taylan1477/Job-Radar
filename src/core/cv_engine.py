@@ -65,10 +65,14 @@ def _safe_href(url: str) -> str:
     return ""
 
 
+_TR_ASCII_TABLE = str.maketrans("çğıİöşüÇĞÖŞÜ", "cgiIosuCGOSU")
+
+
 def _sanitize_filename_segment(value: str, fallback: str, max_len: int = 30) -> str:
-    """Dosya adı bileşenini katı ASCII karakter kümesine ve Windows kurallarına göre temizler."""
-    norm = normalize_tr(str(value or "")).strip()
-    cleaned = re.sub(r"[^A-Za-z0-9_-]", "_", norm)[:max_len].strip("_-")
+    """Dosya adı bileşenini Türkçe->ASCII dönüşümü ve Windows kurallarına göre temizler."""
+    text = str(value or "").strip().translate(_TR_ASCII_TABLE)
+    cleaned = re.sub(r"[^A-Za-z0-9_-]", "_", text)
+    cleaned = re.sub(r"_+", "_", cleaned)[:max_len].strip("_-")
     if not cleaned or cleaned.upper() in _WINDOWS_RESERVED_NAMES:
         return fallback
     return cleaned
@@ -162,13 +166,26 @@ class CVEngine:
             and (host == "linkedin.com" or host.endswith(".linkedin.com"))
         )
 
-        # 1. Zorunlu mod kontrolü
-        if force_mode == "catalog":
+        # 1. Zorunlu mod veya profil tercihi kontrolü
+        profile_mode = str(self.profile.get("cv_preferences", {}).get("mode") or "hybrid").strip().lower()
+        effective_mode = (force_mode or profile_mode).strip().lower()
+
+        if effective_mode == "catalog":
             cv_path = self.match_catalog_cv(job)
-            return cv_path, "Mod 1 (Katalog Eşleme)", "Manuel zorunlu katalog seçimi"
-        elif force_mode == "tailored":
+            reason = (
+                "Manuel zorunlu katalog seçimi"
+                if force_mode
+                else "Profil ayarı (catalog) -> Katalog CV Eşleme"
+            )
+            return cv_path, "Mod 1 (Katalog Eşleme)", reason
+        elif effective_mode == "tailored":
             cv_path = self.generate_tailored_cv(job)
-            return cv_path, "Mod 2 (İlana Özel Sıcak CV)", "Manuel zorunlu sıcak CV üretimi"
+            reason = (
+                "Manuel zorunlu sıcak CV üretimi"
+                if force_mode
+                else "Profil ayarı (tailored) -> Özel JIT Derleme"
+            )
+            return cv_path, "Mod 2 (İlana Özel Sıcak CV)", reason
 
         # 2. Otomatik Hibrit Karar Matrisi
         if score >= 4.0:
@@ -197,26 +214,61 @@ class CVEngine:
     def match_catalog_cv(self, job: Dict[str, Any]) -> Path:
         """
         Mod 1: İlanın başlık, alan ve açıklama metnini analiz ederek
-        mevcut İngilizce katalog CV'lerinden en doğrusunu döndürür.
+        mevcut 4 İngilizce katalog CV'sinden en doğrusunu döndürür.
         """
-        title = normalize_tr(job.get("title", "")).lower()
-        field = normalize_tr(job.get("field", "")).lower()
-        desc = normalize_tr(job.get("description", "")).lower()
-        full_text = f"{title} {field} {desc}"
+        def _to_ascii_norm(val: Any) -> str:
+            return normalize_tr(str(val or "")).translate(_TR_ASCII_TABLE).strip()
 
-        game_keywords = ["game", "oyun", "unity", "unreal", "simulation", "simulasyon", "physics", "gameplay", "3d", "2d", "shader", "gamedev"]
-        ai_auto_keywords = ["ai", "yapay zeka", "machine learning", "derin ogrenme", "scraping", "kazima", "automation", "otomasyon", "bot", "crawler", "data engineer", "computer vision", "goruntulu"]
+        def _count_kw(text: str, keywords: List[str]) -> int:
+            return sum(
+                len(re.findall(r"(?<![a-z0-9])" + re.escape(kw) + r"(?![a-z0-9])", text))
+                for kw in keywords
+            )
 
-        game_score = sum(full_text.count(k) for k in game_keywords)
-        ai_score = sum(full_text.count(k) for k in ai_auto_keywords)
+        title = _to_ascii_norm(job.get("title", ""))
+        field_norm = _to_ascii_norm(job.get("field", ""))
+        desc = _to_ascii_norm(job.get("description", ""))
+        full_text = f"{title} {field_norm} {desc}"
 
-        if game_score > ai_score and game_score > 0:
-            target = self._find_catalog_pdf("Game_Simulation")
-            if target:
-                return target
+        game_keywords = [
+            "game", "oyun", "unity", "unreal", "godot", "simulation", "simulasyon",
+            "physics", "gameplay", "3d", "2d", "shader", "gamedev", "savunma",
+            "defense", "sistem entegrasyon", "system integration", "middleware", "dds", "hla",
+        ]
+        it_sys_keywords = [
+            "sysadmin", "system administrator", "sistem yoneticisi", "sistem uzmani",
+            "network", "ag muhendisi", "ag uzmani", "noc", "sre", "devops",
+            "infrastructure", "altyapi", "it operations", "it operasyon",
+            "it specialist", "it support", "bilgi islem", "linux administrator",
+            "windows server", "active directory", "helpdesk", "application support",
+            "uygulama destek", "support engineer", "destek muhendisi",
+            "erp", "sap", "scada", "plc", "rpa", "wms", "endustriyel otomasyon",
+            "industrial automation", "veri merkezi", "data center", "server admin",
+            "saha muhendisi", "field engineer",
+        ]
+        ai_auto_keywords = [
+            "ai", "yapay zeka", "artificial intelligence", "machine learning",
+            "deep learning", "derin ogrenme", "llm", "nlp", "computer vision",
+            "goruntu isleme", "goruntulu", "pytorch", "tensorflow", "scraping",
+            "kazima", "crawler", "bot", "data engineer", "veri muhendisi",
+            "data scientist", "data mining", "veri madenciligi", "data analyst",
+            "veri analisti", "etl", "bi developer", "is zekasi", "test automation",
+            "sdet", "playwright", "selenium", "automation", "otomasyon",
+        ]
 
-        if ai_score >= game_score and ai_score > 0:
-            target = self._find_catalog_pdf("Automation_AI")
+        game_score = _count_kw(full_text, game_keywords) + (5 if field_norm in ("gamedev", "savunma_simulasyon") else 0)
+        it_sys_score = _count_kw(full_text, it_sys_keywords) + (5 if field_norm in ("sistem_network", "endustriyel_otomasyon") else 0)
+        ai_score = _count_kw(full_text, ai_auto_keywords) + (3 if field_norm == "veri_bi" else 0)
+
+        candidates = [
+            (game_score, "Game_Simulation"),
+            (it_sys_score, "IT_Systems_Automation"),
+            (ai_score, "Automation_AI"),
+        ]
+        best_score, best_keyword = max(candidates, key=lambda item: item[0])
+
+        if best_score > 0:
+            target = self._find_catalog_pdf(best_keyword)
             if target:
                 return target
 

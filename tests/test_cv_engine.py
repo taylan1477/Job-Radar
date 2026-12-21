@@ -1,7 +1,7 @@
 from pathlib import Path
 import pytest
 
-from src.core.cv_engine import CVEngine
+from src.core.cv_engine import CVEngine, _sanitize_filename_segment
 
 
 @pytest.fixture
@@ -11,6 +11,7 @@ def cv_engine(tmp_path):
     catalog_dir.mkdir()
     (catalog_dir / "Candidate_Game_Simulation_CV.pdf").write_bytes(b"%PDF-1.4 game")
     (catalog_dir / "Candidate_Automation_AI_CV.pdf").write_bytes(b"%PDF-1.4 ai")
+    (catalog_dir / "Candidate_IT_Systems_Automation_CV.pdf").write_bytes(b"%PDF-1.4 it")
     (catalog_dir / "Candidate_Software_Systems_CV.pdf").write_bytes(b"%PDF-1.4 sw")
 
     output_dir = tmp_path / "generated"
@@ -143,3 +144,67 @@ def test_pdf_compilation(cv_engine):
     pdf_path = cv_engine.generate_tailored_cv(job)
     assert pdf_path.exists()
     assert pdf_path.stat().st_size > 5000
+
+
+def test_catalog_matching_it_systems_and_word_boundaries(cv_engine):
+    """4. CV (IT_Systems_Automation) eşleşmesini ve 'ai' kelime sınırı korumasını doğrular."""
+    sysadmin_job = {"title": "System Administrator", "field": "sistem_network", "description": "Linux, Windows Server, Active Directory"}
+    assert "IT_Systems_Automation" in cv_engine.match_catalog_cv(sysadmin_job).name
+
+    devops_job = {"title": "Junior DevOps Engineer", "field": "yazılım", "description": "Infrastructure, SRE, network monitoring"}
+    assert "IT_Systems_Automation" in cv_engine.match_catalog_cv(devops_job).name
+
+    industrial_job = {"title": "ERP / SCADA Specialist", "field": "endüstriyel_otomasyon", "description": "SAP, PLC, industrial automation"}
+    assert "IT_Systems_Automation" in cv_engine.match_catalog_cv(industrial_job).name
+
+    # 'Main' kelimesindeki 'ai' yanlışlıkla Automation_AI seçtirmemeli
+    main_sw_job = {"title": "Main Software Developer", "field": "yazılım", "description": "Detail email maintenance system"}
+    assert "Software_Systems" in cv_engine.match_catalog_cv(main_sw_job).name
+
+
+def test_profile_catalog_mode_routing(tmp_path):
+    """cv_preferences.mode='catalog' iken yüksek skorlu ve harici ilanların da Mod 1 döndüğünü doğrular."""
+    catalog_dir = tmp_path / "catalog"
+    catalog_dir.mkdir()
+    (catalog_dir / "Candidate_Game_Simulation_CV.pdf").write_bytes(b"%PDF-1.4 game")
+    (catalog_dir / "Candidate_Automation_AI_CV.pdf").write_bytes(b"%PDF-1.4 ai")
+    (catalog_dir / "Candidate_IT_Systems_Automation_CV.pdf").write_bytes(b"%PDF-1.4 it")
+    (catalog_dir / "Candidate_Software_Systems_CV.pdf").write_bytes(b"%PDF-1.4 sw")
+
+    profile_path = tmp_path / "profile.yaml"
+    profile_path.write_text(
+        "cv_preferences:\n  mode: \"catalog\"\npersonal_info:\n  full_name: \"Test User\"\n",
+        encoding="utf-8",
+    )
+    engine = CVEngine(catalog_dir=catalog_dir, output_dir=tmp_path / "gen", profile_path=profile_path)
+
+    vip_linkedin = {
+        "title": "Senior Unity Game Developer",
+        "company": "Dream Games",
+        "score": 4.8,
+        "link": "https://www.linkedin.com/jobs/view/12345",
+        "field": "gamedev",
+    }
+    p1, m1, r1 = engine.resolve_cv_for_job(vip_linkedin)
+    assert m1 == "Mod 1 (Katalog Eşleme)"
+    assert "catalog" in r1
+    assert "Game_Simulation" in p1.name
+
+    external_job = {
+        "title": "Network Engineer",
+        "company": "Acme Corp",
+        "score": 4.5,
+        "link": "https://www.kariyer.net/is-ilani/999",
+        "field": "sistem_network",
+    }
+    p2, m2, r2 = engine.resolve_cv_for_job(external_job)
+    assert m2 == "Mod 1 (Katalog Eşleme)"
+    assert "catalog" in r2
+    assert "IT_Systems_Automation" in p2.name
+
+
+def test_sanitize_filename_turkish_transliteration():
+    """Türkçe karakterlerin ASCII'ye düzgün dönüştüğünü ve çift alt çizgilerin tekilleştirildiğini doğrular."""
+    assert _sanitize_filename_segment("Taylan_Özdemir", "Candidate") == "Taylan_Ozdemir"
+    assert _sanitize_filename_segment("İstanbul_Şirket_A.Ş.", "Company") == "Istanbul_Sirket_A_S"
+    assert _sanitize_filename_segment("ğüşıöç_ĞÜŞİÖÇ", "Fallback") == "gusioc_GUSIOC"
