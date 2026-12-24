@@ -56,3 +56,66 @@ def test_classify_irrelevant():
     }
     result = classifier.classify_email(email_data)
     assert result["status"] == "İlgisiz"
+
+
+def test_classify_linkedin_receipt_fast_path_skips_llm():
+    classifier = EmailClassifier()
+    llm_called = []
+    classifier._classify_with_llm = lambda *args, **kwargs: llm_called.append(True)
+
+    receipt = classifier.classify_email({
+        "from": "LinkedIn <jobs-noreply@linkedin.com>",
+        "subject": "Taylan Özgür, başvurunuz Acme şirketine gönderildi",
+        "body": "Başvurunuz başarıyla iletildi."
+    })
+    assert receipt["status"] == "Başvuruldu"
+    assert llm_called == []
+
+    viewed = classifier.classify_email({
+        "from": "LinkedIn <jobs-noreply@linkedin.com>",
+        "subject": "Başvurunuz Acme tarafından görüntülendi",
+        "body": ""
+    })
+    assert viewed["status"] == "Başvuruldu"
+    assert llm_called == []
+
+
+def test_gmail_sync_matches_turkish_company_and_prefers_title(monkeypatch):
+    import main
+
+    class _FakeTracker:
+        def is_configured(self):
+            return True
+
+        def fetch_recent_emails(self, days=30, limit=500):
+            assert limit >= 500
+            return [{
+                "from": "LinkedIn <jobs-noreply@linkedin.com>",
+                "subject": "İnnova Bilişim şirketindeki Mobil Yazılım Geliştirme Müdürü başvurunuz",
+                "body": "Maalesef başka adaylarla devam etme kararı aldık.",
+            }]
+
+    class _FakeClassifier:
+        def classify_email(self, em):
+            return {
+                "status": "Reddedildi",
+                "confidence": 0.95,
+                "reason": "Red kalıbı",
+                "extracted_company": "İnnova Bilişim",
+            }
+
+    updates = []
+    monkeypatch.setattr(main, "GmailTracker", _FakeTracker)
+    monkeypatch.setattr(main, "EmailClassifier", _FakeClassifier)
+    monkeypatch.setattr(
+        main,
+        "get_applied_jobs",
+        lambda: [
+            {"row_idx": 10, "title": "Backend Engineer", "company": "Innova", "status": "Başvuruldu"},
+            {"row_idx": 38, "title": "Mobil Yazılım Geliştirme Müdürü / Ankara", "company": "Innova", "status": "Başvuruldu"},
+        ],
+    )
+    monkeypatch.setattr(main, "update_job_status", lambda row_idx, status: updates.append((row_idx, status)) or True)
+
+    main.run_gmail_sync()
+    assert updates == [(38, "Reddedildi")]

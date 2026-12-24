@@ -15,6 +15,7 @@ from src.clients.sheets_client import (
     get_eligible_jobs_for_application, update_job_status, get_applied_jobs
 )
 from src.clients.easy_apply_client import LinkedInEasyApplyClient, is_valid_linkedin_url
+from src.clients.external_apply_client import ExternalApplyClient, is_valid_http_url
 from src.clients.email_client import EmailClient, extract_emails
 from src.clients.gmail_tracker import GmailTracker
 from src.core.email_classifier import EmailClassifier
@@ -26,6 +27,7 @@ from src.utils.config import (
     APPLICATION_DELAY_RANGE, CV_PATH, GMAIL_USER, GMAIL_APP_PASSWORD
 )
 from src.utils.quota import get_daily_easy_apply_status, record_easy_apply
+from src.utils.text_norm import normalize_tr
 from src.utils.logger import setup_logger
 
 # Setup logger and fix Windows encoding
@@ -249,42 +251,54 @@ def run_autonomous_applications():
 
     print(f"  [FİLTRE] Hedef Skor Aralığı: {min_score:.1f} <= Skor <= {max_score:.1f}")
 
-    # Başvuruya uygun ilanları Sheets'ten çek
-    eligible_jobs = get_eligible_jobs_for_application(min_score=min_score, max_score=max_score)
-    if not eligible_jobs:
-        print("\n  [BİLGİ] Başvuruya uygun yeni ilan bulunamadı.")
-        print(f"  (Tabloda {min_score:.1f} - {max_score:.1f} aralığındaki tüm ilanlara başvurulmuş olabilir).")
-        return
-
     print()
     print("  Hedef Başvuru Kanalı:")
-    print("    1. Tümü (LinkedIn Easy Apply + E-Posta İlanları) [varsayılan]")
-    print("    2. Sadece LinkedIn Easy Apply")
-    print("    3. Sadece E-Posta İlanları")
-    channel_choice = input("  Kanal Seçimi (1-3) [varsayılan 1]: ").strip()
+    print("    1. Sadece LinkedIn Easy Apply [varsayılan]")
+    print("    2. Sadece Harici Başvurular")
+    channel_choice = input("  Kanal Seçimi (1-2) [varsayılan 1]: ").strip()
+    if channel_choice not in ("1", "2"):
+        channel_choice = "1"
 
-    if channel_choice == "2":
-        eligible_jobs = [j for j in eligible_jobs if is_valid_linkedin_url(j.get("link", ""))]
-        print(f"  [FİLTRE] Sadece LinkedIn ilanları seçildi ({len(eligible_jobs)} ilan).")
-    elif channel_choice == "3":
-        eligible_jobs = [j for j in eligible_jobs if not is_valid_linkedin_url(j.get("link", ""))]
-        print(f"  [FİLTRE] Sadece Harici/E-posta ilanları seçildi ({len(eligible_jobs)} ilan).")
-
-    if daily_ea_used >= daily_ea_limit:
-        if channel_choice == "2":
+    # --- Kanal 1: Sadece LinkedIn Easy Apply ---
+    if channel_choice == "1":
+        if daily_ea_used >= daily_ea_limit:
             _print_daily_limit_warning(daily_ea_used, daily_ea_limit, daily_next_reset)
             return
-        if channel_choice != "3":
-            eligible_jobs = [j for j in eligible_jobs if not is_valid_linkedin_url(j.get("link", ""))]
-            _print_daily_limit_warning(daily_ea_used, daily_ea_limit, daily_next_reset)
-            if not eligible_jobs:
-                print("  [BİLGİ] İşlenecek harici/e-posta ilanı da bulunmadığı için oturum sonlandırılıyor.")
-                return
-            print(f"  [BİLGİ] LinkedIn ilanları atlandı; kalan {len(eligible_jobs)} harici/e-posta ilanı işlenecek.")
 
-    if not eligible_jobs:
-        print("\n  [BİLGİ] Seçilen kanal filtresine uygun ilan bulunamadı.")
-        return
+        eligible_jobs = get_eligible_jobs_for_application(
+            min_score=min_score,
+            max_score=max_score,
+            include_easy_apply_yok=False,
+        )
+        eligible_jobs = [j for j in eligible_jobs if is_valid_linkedin_url(j.get("link", ""))]
+        if not eligible_jobs:
+            print("\n  [BİLGİ] LinkedIn Easy Apply için uygun yeni ilan bulunamadı.")
+            print(f"  (Tabloda {min_score:.1f} - {max_score:.1f} aralığındaki tüm uygun ilanlara başvurulmuş olabilir).")
+            return
+        print(f"  [FİLTRE] Sadece LinkedIn Easy Apply seçildi ({len(eligible_jobs)} ilan).")
+    # --- Kanal 2: Sadece Harici Başvurular (ATS / Easy Apply Yok / Harici URL) ---
+    else:
+        eligible_jobs = get_eligible_jobs_for_application(
+            min_score=min_score,
+            max_score=max_score,
+            include_easy_apply_yok=True,
+        )
+        eligible_jobs = [
+            j for j in eligible_jobs
+            if (
+                is_valid_linkedin_url(j.get("link", ""))
+                and str(j.get("status", "")).strip().lower() == "easy apply yok"
+            )
+            or (
+                not is_valid_linkedin_url(j.get("link", ""))
+                and is_valid_http_url(j.get("link", ""))
+            )
+        ]
+        if not eligible_jobs:
+            print("\n  [BİLGİ] Harici başvuru için uygun ilan bulunamadı.")
+            print(f"  (Tabloda {min_score:.1f} - {max_score:.1f} aralığında 'Easy Apply Yok' veya harici linkli ilan yok).")
+            return
+        print(f"  [FİLTRE] Sadece Harici Başvurular seçildi ({len(eligible_jobs)} ilan).")
 
     # Skora göre azalan sırala (en yüksek skorlu ilanlar ilk sıraya)
     eligible_jobs.sort(key=lambda x: x.get("score", 0), reverse=True)
@@ -292,12 +306,10 @@ def run_autonomous_applications():
     print(f"\n  [BULUNDU] {len(eligible_jobs)} adet başvuruya uygun ilan mevcut.")
     print(f"  [KOTA] Bu oturumda {MAX_APPLICATIONS_PER_RUN} başarılı başvuruya ulaşılana kadar ilanlar taranacak.\n")
 
-    easy_client = LinkedInEasyApplyClient(cv_path=CV_PATH, allow_cv_upload=False)
-    email_client = EmailClient(cv_path=CV_PATH)
-    generator = ApplicationGenerator()
+    easy_client = LinkedInEasyApplyClient(cv_path=CV_PATH, allow_cv_upload=False) if channel_choice == "1" else None
+    external_client = ExternalApplyClient(cv_path=CV_PATH) if channel_choice == "2" else None
 
     successful_count = 0
-    daily_limit_warned = False
 
     for idx, job in enumerate(eligible_jobs, 1):
         if successful_count >= MAX_APPLICATIONS_PER_RUN:
@@ -314,24 +326,14 @@ def run_autonomous_applications():
         applied = False
 
         # --- Kanal 1: LinkedIn Easy Apply ---
-        if is_valid_linkedin_url(link):
+        if channel_choice == "1":
             if daily_ea_used >= daily_ea_limit:
-                if not daily_limit_warned:
-                    _print_daily_limit_warning(daily_ea_used, daily_ea_limit, daily_next_reset)
-                    daily_limit_warned = True
-                has_remaining_email_jobs = any(
-                    not is_valid_linkedin_url(rem.get("link", ""))
-                    for rem in eligible_jobs[idx:]
-                )
-                if channel_choice == "2" or not has_remaining_email_jobs:
-                    break
-                continue
+                _print_daily_limit_warning(daily_ea_used, daily_ea_limit, daily_next_reset)
+                break
 
             if not easy_client.has_valid_session():
                 print("  [UYARI] LinkedIn session dosyası bulunamadı. Lütfen önce Menü 7'den oturum açın.")
-                if channel_choice == "2":
-                    break
-                continue
+                break
 
             result = easy_client.apply_to_job(job["link"], dry_run=False, human_in_the_loop=True, cv_path=selected_cv)
 
@@ -346,13 +348,7 @@ def run_autonomous_applications():
                 successful_count += 1
                 if daily_ea_used >= daily_ea_limit:
                     _print_daily_limit_warning(daily_ea_used, daily_ea_limit, daily_next_reset)
-                    daily_limit_warned = True
-                    has_remaining_email_jobs = any(
-                        not is_valid_linkedin_url(rem.get("link", ""))
-                        for rem in eligible_jobs[idx:]
-                    )
-                    if channel_choice == "2" or not has_remaining_email_jobs:
-                        break
+                    break
             elif result.get("already_applied"):
                 if update_job_status(job["row_idx"], "Başvuruldu"):
                     print("  • Zaten başvurulmuş → 'Başvuruldu' işaretlendi (kotadan düşülmedi)")
@@ -366,45 +362,43 @@ def run_autonomous_applications():
                 print("  • Easy Apply Yok olarak işaretlendi (kotadan düşülmedi)")
             elif result.get("session_expired"):
                 print(f"  [OTURUM BİTTİ] {result.get('reason')}")
-                if channel_choice == "2":
-                    break
+                break
             else:
                 print(f"  • Atlandı: {result.get('reason', 'Başvuru tamamlanamadı.')}")
 
-        # --- Kanal 2: İK E-Posta Başvurusu ---
+        # --- Kanal 2: Harici Başvurular (ATS / Genel Form) ---
         else:
-            print("  [BİLGİ] Harici ilan. İK e-postası kontrol ediliyor...")
-            extracted = extract_emails(job.get("title", "") + " " + job.get("company", ""))
-            to_email = extracted[0] if extracted else None
+            if is_valid_linkedin_url(link) and not external_client.has_valid_session():
+                print("  [UYARI] LinkedIn yönlendirmesi için session dosyası bulunamadı. Lütfen önce Menü 7'den oturum açın.")
+                continue
 
-            if to_email:
-                print(f"  [AI] Kişiselleştirilmiş ön yazı üretiliyor ({job['company']})...")
-                app_data = generator.generate_email_application(job["title"], job["company"])
+            result = external_client.apply_to_job(
+                link,
+                cv_path=selected_cv,
+                job_meta=job,
+                dry_run=False,
+                human_in_the_loop=True,
+            )
 
-                print("\n  [ÖNİZLEME]")
-                print(f"  Alıcı: {to_email}")
-                print(f"  Konu : {app_data['subject']}")
-                print(f"  Metin: {app_data['body'][:250]}...\n")
-
-                confirm = input("  Bu e-posta başvurusu gönderilsin mi? (E/H) [varsayılan E]: ").strip().lower()
-                if confirm in ("", "e", "evet", "y", "yes"):
-                    send_res = email_client.send_application(
-                        to_email=to_email,
-                        subject=app_data["subject"],
-                        body=app_data["body"],
-                        attachment_path=selected_cv
-                    )
-                    if send_res.get("success"):
-                        print(f"  [BAŞARILI] {send_res.get('message')}")
-                        update_job_status(job["row_idx"], "Başvuruldu")
-                        applied = True
-                        successful_count += 1
-                    else:
-                        print(f"  [HATA] E-posta gönderilemedi: {send_res.get('reason')}")
+            if result.get("success") and not result.get("dry_run"):
+                if update_job_status(job["row_idx"], "Başvuruldu"):
+                    print(f"  ✓ Harici başvuru tamamlandı (Satır {job['row_idx']} güncellendi)")
                 else:
-                    print("  [İPTAL] Kullanıcı e-posta gönderimini iptal etti.")
+                    print(f"  ⚠ Harici başvuru tamamlandı ama Sheets güncellenemedi (Satır {job['row_idx']})")
+                applied = True
+                successful_count += 1
+            elif result.get("already_applied"):
+                if update_job_status(job["row_idx"], "Başvuruldu"):
+                    print("  • Zaten başvurulmuş → 'Başvuruldu' işaretlendi (kotadan düşülmedi)")
+                else:
+                    print(f"  ⚠ Zaten başvurulmuş ama Sheets güncellenemedi (Satır {job['row_idx']})")
+            elif result.get("is_expired"):
+                update_job_status(job["row_idx"], "Süre Bitti")
+                print("  • Süre Bitti olarak işaretlendi")
+            elif result.get("session_expired"):
+                print(f"  [OTURUM BİTTİ] {result.get('reason')}")
             else:
-                print("  [ATLANDI] İlanda başvuru e-postası bulunamadı.")
+                print(f"  • Atlandı: {result.get('reason', 'Harici başvuru tamamlanamadı.')}")
 
         # Başvuru yapıldıysa human-like bekleme (LinkedIn güvenlik önlemi)
         if applied and successful_count < MAX_APPLICATIONS_PER_RUN and idx < len(eligible_jobs):
@@ -436,7 +430,7 @@ def run_gmail_sync():
         return
 
     print("  [1/3] Son 30 güne ait e-postalar Gmail'den çekiliyor...")
-    emails = tracker.fetch_recent_emails(days=30, limit=50)
+    emails = tracker.fetch_recent_emails(days=30, limit=500)
     print(f"  [BİLGİ] {len(emails)} adet e-posta tarandı.")
 
     if not emails:
@@ -457,26 +451,39 @@ def run_gmail_sync():
 
         # Sadece Mülakat veya Reddedildi sonuçları tabloyu günceller
         if status in ("Mülakat", "Reddedildi"):
-            detected_company = result.get("extracted_company", "").lower()
+            _tr_ascii = str.maketrans("çğıöşü", "cgiosu")
+
+            def _fold(val: str) -> str:
+                return normalize_tr(val or "").translate(_tr_ascii).strip()
+
+            detected_company = _fold(result.get("extracted_company", ""))
             reason = result.get("reason", "")
             subject = em.get("subject", "")
+            norm_subject = _fold(subject)
+            norm_body = _fold(em.get("body", ""))
+            subject_words = set(re.findall(r"\w+", norm_subject))
 
-            # Tablodaki şirketlerle eşleştir
-            matched_job = None
+            # Türkçe İ/I/ı/ç/ğ/ö/ş/ü uyumlu şirket eşleştirmesi
+            candidates = []
             if detected_company and len(detected_company) >= 3:
                 for job in applied_jobs:
-                    job_comp = job.get("company", "").lower()
-                    if detected_company in job_comp or job_comp in detected_company:
-                        matched_job = job
-                        break
+                    job_comp = _fold(job.get("company", ""))
+                    if len(job_comp) >= 3 and (detected_company in job_comp or job_comp in detected_company):
+                        candidates.append(job)
 
-            # Eğer tam şirket eşleşmesi yoksa, e-posta konu veya metninde geçen şirket adlarına bak
-            if not matched_job:
+            # Tam şirket eşleşmesi yoksa konu veya metinde geçen şirket adlarına bak
+            if not candidates:
                 for job in applied_jobs:
-                    job_comp = job.get("company", "").lower()
-                    if len(job_comp) >= 4 and job_comp in em.get("body", "").lower():
-                        matched_job = job
-                        break
+                    job_comp = _fold(job.get("company", ""))
+                    if len(job_comp) >= 4 and (job_comp in norm_subject or job_comp in norm_body):
+                        candidates.append(job)
+
+            matched_job = None
+            if candidates:
+                def _title_overlap(j):
+                    t_words = set(re.findall(r"\w+", _fold(j.get("title", ""))))
+                    return len(t_words & subject_words)
+                matched_job = max(candidates, key=_title_overlap)
 
             if matched_job:
                 row_idx = matched_job["row_idx"]

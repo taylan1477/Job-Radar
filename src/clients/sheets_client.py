@@ -770,11 +770,16 @@ def fix_sheet():
         return False
 
 
-def get_eligible_jobs_for_application(min_score: float = 2.5, max_score: float = 10.0):
+def get_eligible_jobs_for_application(
+    min_score: float = 2.5,
+    max_score: float = 10.0,
+    include_easy_apply_yok: bool = False,
+):
     """
     Başvuru yapılmaya uygun ilanları Google Sheets'ten çeker:
     - Durum sütunu boş veya henüz başvurulmamış olanlar
     - Skor >= min_score olanlar
+    - include_easy_apply_yok=True ise 'Easy Apply Yok' ilanlarını da dahil eder (harici başvuru modu).
     """
     worksheet = _get_sheet()
     if not worksheet:
@@ -787,6 +792,8 @@ def get_eligible_jobs_for_application(min_score: float = 2.5, max_score: float =
 
         eligible_jobs = []
         already_applied_statuses = {"başvuruldu", "mülakat", "görüşmede", "işe alındı", "reddedildi", "süre bitti", "ulaşılamaz", "easy apply yok"}
+        if include_easy_apply_yok:
+            already_applied_statuses.discard("easy apply yok")
 
         for i, row in enumerate(rows[1:], start=2):
             if len(row) < 7:
@@ -904,7 +911,8 @@ def get_applied_jobs():
             company = str(row[1]).strip() if len(row) > 1 and row[1] is not None else ""
             status = str(row[8]).strip() if len(row) > 8 and row[8] is not None else ""
 
-            if status:
+            applied_statuses = {"başvuruldu", "mülakat", "görüşmede", "reddedildi", "işe alındı"}
+            if status.lower() in applied_statuses:
                 active_jobs.append({
                     "row_idx": i,
                     "title": title,

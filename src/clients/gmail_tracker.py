@@ -104,16 +104,17 @@ class GmailTracker:
         """Kullanıcı adı ve şifrenin tanımlı olup olmadığını kontrol eder."""
         return bool(self.user and self.app_password and len(self.app_password.replace(" ", "")) >= 16)
 
-    def fetch_recent_emails(self, days: int = 30, limit: int = 50) -> List[Dict[str, Any]]:
+    def fetch_recent_emails(self, days: int = 30, limit: int = 500) -> List[Dict[str, Any]]:
         """
         Son N güne ait gelen kutusu (INBOX) e-postalarını çeker.
+        Başlık ön filtresiyle LinkedIn makbuz/bülten gürültüsünü atlar ve BODY.PEEK kullanır.
         """
         if not self.is_configured():
             logger.warning("Gmail App Password yapılandırılmamış. E-posta takibi atlanıyor.")
             return []
 
         days = max(1, min(int(days), 365))
-        limit = max(1, min(int(limit), 200))
+        limit = max(1, min(int(limit), 500))
         clean_pwd = self.app_password.replace(" ", "")
         emails_list = []
         mail = None
@@ -132,11 +133,45 @@ class GmailTracker:
             if status != "OK" or not msg_ids or not msg_ids[0]:
                 return []
 
-            id_list = msg_ids[0].split()
-            # En son gelen mailleri öncelikle almak için tersine sırala
-            id_list = id_list[::-1][:limit]
+            raw_ids = msg_ids[0].split()[::-1][:limit]
+            candidate_ids = []
 
-            for msg_id in id_list:
+            # Hızlı başlık ön filtresi: LinkedIn makbuz/uyarı maillerini gövde indirmeden atla
+            for i in range(0, len(raw_ids), 50):
+                chunk = raw_ids[i:i + 50]
+                st_hdr, hdr_data = mail.fetch(
+                    b",".join(chunk),
+                    "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])",
+                )
+                if st_hdr != "OK" or not hdr_data:
+                    candidate_ids.extend(chunk)
+                    continue
+                for item in hdr_data:
+                    if not isinstance(item, tuple) or not isinstance(item[1], bytes):
+                        continue
+                    meta = item[0].decode("utf-8", errors="ignore")
+                    id_match = re.search(r"(\d+)\s+\(", meta)
+                    msg_id = id_match.group(1).encode("ascii") if id_match else None
+                    if not msg_id:
+                        continue
+                    parsed_hdr = email.message_from_bytes(item[1])
+                    frm_l = _decode_mime_words(parsed_hdr.get("From")).lower()
+                    subj_l = _decode_mime_words(parsed_hdr.get("Subject")).lower()
+
+                    if any(s in frm_l for s in (
+                        "jobalerts-noreply@linkedin.com",
+                        "messages-noreply@linkedin.com",
+                        "updates-noreply@linkedin.com",
+                    )):
+                        continue
+                    if "jobs-noreply@linkedin.com" in frm_l and (
+                        ("başvurunuz" in subj_l and ("gönderildi" in subj_l or "görüntülendi" in subj_l))
+                        or "application was sent" in subj_l
+                    ):
+                        continue
+                    candidate_ids.append(msg_id)
+
+            for msg_id in candidate_ids:
                 try:
                     # Büyük ekli e-postaların belleği tüketmesini önle
                     oversized = False
@@ -156,7 +191,7 @@ class GmailTracker:
                         )
                         parsed_msg = email.message_from_bytes(raw_parts)
                     else:
-                        res, data = mail.fetch(msg_id, "(RFC822)")
+                        res, data = mail.fetch(msg_id, "(BODY.PEEK[])")
                         if res != "OK" or not data or not isinstance(data[0], tuple):
                             continue
                         raw_email = data[0][1]

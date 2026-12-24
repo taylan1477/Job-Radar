@@ -9,6 +9,7 @@ except ImportError:
     genai_types = None
 
 from src.core.application_generator import ApplicationGenerator
+from src.utils.config import GEMINI_MODEL
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,9 @@ RECEIVED_PATTERNS = [
     r"başvurunuz bize ulaştı",
     r"başvurunuz için teşekkür",
     r"başvurunuzu aldık",
+    r"başvurunuz .* gönderildi",
+    r"başvurunuz .* görüntülendi",
+    r"application was sent",
 ]
 
 
@@ -200,7 +204,7 @@ class EmailClassifier:
         )
 
         try:
-            kwargs = {"model": "gemini-2.5-flash", "contents": prompt}
+            kwargs = {"model": GEMINI_MODEL, "contents": prompt}
             if genai_types is not None:
                 kwargs["config"] = genai_types.GenerateContentConfig(
                     system_instruction=system_instruction,

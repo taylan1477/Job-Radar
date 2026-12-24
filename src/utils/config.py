@@ -140,6 +140,7 @@ KARIYER_SEARCHES = _searches.get("kariyer", [])
 # ──────────────────────────────────────────────
 # Tam Otonom Başvuru & Gmail Konfigürasyonu
 # ──────────────────────────────────────────────
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 GMAIL_USER = os.getenv("GMAIL_USER", "")
 GMAIL_APP_PASSWORD = os.getenv("GMAIL_APP_PASSWORD", "")
 

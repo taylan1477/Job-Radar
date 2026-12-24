@@ -191,3 +191,8 @@ common_answers:
   authorized_to_work_in_turkey: "Evet"
   sponsorship_required: "Hayır (No)"
   willing_to_relocate: "Hayır (No)"
+  osym_ranking: "100000"
+  gpa: "3.50"
+  tubitak_researcher: "Hayır"
+  ales_90_plus: "Hayır"
+  post_graduation_experience: "3"

@@ -489,6 +489,7 @@ class LinkedInEasyApplyClient:
                     return {
                         "status": "no_easy_apply",
                         "is_external": True,
+                        "button": el,
                         "reason": "İlan Easy Apply değil (Şirketin harici kariyer sitesine yönlendiriyor).",
                     }
             except Exception:
@@ -1415,7 +1416,25 @@ class LinkedInEasyApplyClient:
 
             for name, group in radio_groups.items():
                 first_r = group[0]
-                question = self._extract_label(dialog, first_r)
+                question = ""
+                try:
+                    question = first_r.evaluate("""
+                        el => {
+                            const fs = el.closest('fieldset, .fb-dash-form-element, .jobs-easy-apply-form-element, [data-test-form-element]');
+                            if (!fs) return '';
+                            const candidates = fs.querySelectorAll('legend, [data-test-form-builder-radio-button-form-component__title], .fb-dash-form-element__label, h3, h4, span[aria-hidden="true"]');
+                            for (const c of candidates) {
+                                if (c.closest('label')) continue;
+                                const t = (c.innerText || '').replace(/\\s+/g, ' ').trim();
+                                if (t) return t;
+                            }
+                            return '';
+                        }
+                    """) or ""
+                except Exception:
+                    question = ""
+                if not question:
+                    question = self._extract_label(dialog, first_r)
                 is_years = ApplicationGenerator.is_years_question(question)
 
                 # Grup içindeki tüm radio seçeneklerinin etiketlerini topla

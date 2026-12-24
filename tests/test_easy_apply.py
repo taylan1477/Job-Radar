@@ -697,3 +697,50 @@ def test_radio_fires_real_click_and_resyncs_error_container(tmp_path):
         finally:
             browser.close()
 
+
+def test_salary_in_turkish_liras_not_treated_as_language():
+    gen = ApplicationGenerator()
+    gen.client = None
+    expected_salary = str(gen.profile.get("common_answers", {}).get("salary_expectation", "45000"))
+
+    ans = gen.answer_form_question(
+        "To not waste your time, can you please share your monthly salary expectation in Turkish Liras?*"
+    )
+    assert ans == expected_salary
+    assert ans != "Anadili (Native)"
+
+    lang_ans = gen.answer_form_question("What is your Turkish proficiency level?")
+    assert lang_ans == "Anadili (Native)"
+
+
+def test_turkish_academic_and_defense_screening_questions():
+    gen = ApplicationGenerator()
+    gen.client = None
+    ans_cfg = gen.profile.get("common_answers", {})
+
+    assert gen.answer_form_question(
+        'Lisans eğitiminize yerleştiğiniz ÖSYM sıralamanızı belirtiniz. (Dikey Geçiş Sınavı ile mezun olduğunuz lisans bölümünüze yerleştiyseniz "0" yazınız.)'
+    ) == str(ans_cfg.get("osym_ranking", "143000"))
+
+    assert gen.answer_form_question(
+        'Lisans not ortalamanızı belirtiniz. (Ortalamanızı 4\'lük sisteme göre belirtmeniz gerekmektedir. Ondalık bilgi için "." kullanınız.)*'
+    ) == str(ans_cfg.get("gpa", "3.09"))
+
+    tubitak_q = "Lisans eğitimi gördüğünüz alanda, TÜBİTAK, Sanayi ve Teknoloji Bakanlığı veya Avrupa Birliği'nin ulusal/uluslararası projelerinden herhangi birinde araştırmacı veya bursiyer olarak görev aldınız mı?*"
+    assert gen.answer_form_question(tubitak_q) == "Hayır"
+    assert gen.answer_form_question(tubitak_q, options=["Evet", "Hayır"]) == "Hayır"
+
+    ales_q = "Sonucu son 5 yıla ait olmak üzere branşınız ile ilgili alanda 90 ve üzeri ALES (Akademik Personel ve Lisansüstü Eğitimi Giriş Sınavı) sonucunuz bulunuyor mu?*"
+    assert gen.answer_form_question(ales_q) == "Hayır"
+    assert gen.answer_form_question(ales_q, options=["Yes", "No"]) == "No"
+
+    # 'sales' must NOT trigger the ALES rule
+    assert gen.answer_form_question("Do you have 2 years of B2B sales experience?", options=["Yes", "No"]) != "ALES"
+    assert gen.is_years_question("Mezuniyetiniz sonrası toplam deneyiminizi belirtiniz.") is True
+    assert gen.answer_form_question("Mezuniyetiniz sonrası toplam deneyiminizi belirtiniz.") == str(ans_cfg.get("post_graduation_experience", "3"))
+
+    driver_q = "Geçerli bir sürücü belgeniz var mı?"
+    assert gen.answer_form_question(driver_q) == "Evet"
+    assert gen.answer_form_question(driver_q, options=["Evet", "Hayır"]) == "Evet"
+    assert gen.answer_form_question(driver_q, options=["Yes", "No"]) == "Yes"
+

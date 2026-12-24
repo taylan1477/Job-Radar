@@ -5,6 +5,7 @@ from src.clients.sheets_client import (
     _get_sheet,
     append_jobs,
     clear_unmarked_jobs,
+    get_applied_jobs,
     get_eligible_jobs_for_application,
     update_job_status,
 )
@@ -270,3 +271,38 @@ def test_get_sheet_retries_on_transient_timeout(monkeypatch):
     assert result is ws
     assert authorize_mock.call_count == 2
     sleep_mock.assert_called_once_with(1)
+
+
+def test_get_eligible_jobs_include_easy_apply_yok_flag(monkeypatch):
+    rows = [
+        HEADER,
+        ["Easy Apply Job", "Co A", "yazılım", "ankara", "junior", "4,0", '=HYPERLINK("https://www.linkedin.com/jobs/view/1"; "LinkedIn")', "2026-12-20", ""],
+        ["External Job", "Co B", "yazılım", "ankara", "junior", "4,1", '=HYPERLINK("https://www.linkedin.com/jobs/view/2"; "LinkedIn")', "2026-12-20", "Easy Apply Yok"],
+        ["Done Job", "Co C", "yazılım", "ankara", "junior", "4,2", '=HYPERLINK("https://www.linkedin.com/jobs/view/3"; "LinkedIn")', "2026-12-20", "Başvuruldu"],
+        ["Expired Job", "Co D", "yazılım", "ankara", "junior", "4,3", '=HYPERLINK("https://www.linkedin.com/jobs/view/4"; "LinkedIn")', "2026-12-20", "Süre Bitti"],
+    ]
+    ws = _make_mock_ws(rows)
+    monkeypatch.setattr("src.clients.sheets_client._get_sheet", lambda: ws)
+
+    default_jobs = get_eligible_jobs_for_application(min_score=3.3, max_score=4.3)
+    assert [j["title"] for j in default_jobs] == ["Easy Apply Job"]
+
+    ext_jobs = get_eligible_jobs_for_application(min_score=3.3, max_score=4.3, include_easy_apply_yok=True)
+    assert [j["title"] for j in ext_jobs] == ["Easy Apply Job", "External Job"]
+
+
+def test_get_applied_jobs_excludes_non_applied_statuses(monkeypatch):
+    rows = [
+        HEADER,
+        ["Applied Job", "Co A", "yazılım", "ankara", "junior", "4,0", "https://www.linkedin.com/jobs/view/1", "2026-12-20", "Başvuruldu"],
+        ["Rejected Job", "Co B", "yazılım", "ankara", "junior", "4,0", "https://www.linkedin.com/jobs/view/2", "2026-12-20", "Reddedildi"],
+        ["External Only", "Co C", "yazılım", "ankara", "junior", "4,0", "https://www.linkedin.com/jobs/view/3", "2026-12-20", "Easy Apply Yok"],
+        ["Expired Job", "Co D", "yazılım", "ankara", "junior", "4,0", "https://www.linkedin.com/jobs/view/4", "2026-12-20", "Süre Bitti"],
+        ["Favorite Job", "Co E", "yazılım", "ankara", "junior", "4,0", "https://www.linkedin.com/jobs/view/5", "2026-12-20", "Favori"],
+        ["Blank Job", "Co F", "yazılım", "ankara", "junior", "4,0", "https://www.linkedin.com/jobs/view/6", "2026-12-20", ""],
+    ]
+    ws = _make_mock_ws(rows)
+    monkeypatch.setattr("src.clients.sheets_client._get_sheet", lambda: ws)
+
+    applied = get_applied_jobs()
+    assert [j["title"] for j in applied] == ["Applied Job", "Rejected Job"]

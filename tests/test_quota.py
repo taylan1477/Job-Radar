@@ -123,12 +123,12 @@ def test_main_blocks_36th_easy_apply(monkeypatch, capsys):
 
     monkeypatch.setattr(main, "CVEngine", _FakeCVEngine)
     monkeypatch.setattr(main, "LinkedInEasyApplyClient", _FakeEasyClient)
-    monkeypatch.setattr(main, "get_eligible_jobs_for_application", lambda min_score, max_score: list(jobs))
+    monkeypatch.setattr(main, "get_eligible_jobs_for_application", lambda min_score, max_score, include_easy_apply_yok=False: list(jobs))
     monkeypatch.setattr(main, "update_job_status", lambda row_idx, status: True)
     monkeypatch.setattr(main, "record_easy_apply", lambda **kwargs: recorded.append(kwargs))
     monkeypatch.setattr(main.time, "sleep", lambda s: None)
 
-    inputs = iter(["", "2"])
+    inputs = iter(["", "1"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
     monkeypatch.setattr(
         main,
@@ -154,7 +154,7 @@ def test_main_blocks_36th_easy_apply(monkeypatch, capsys):
 
     # Starting already at 35/35 must make 0 attempts
     calls.clear()
-    inputs = iter(["", "2"])
+    inputs = iter(["", "1"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
     monkeypatch.setattr(
         main,
@@ -174,3 +174,69 @@ def test_main_blocks_36th_easy_apply(monkeypatch, capsys):
     out2 = capsys.readouterr().out
     assert calls == []
     assert "36. Easy Apply denenmeyecek" in out2
+
+
+def test_main_channel_2_external_runs_even_when_easy_apply_quota_full(monkeypatch, capsys):
+    ext_jobs = [
+        {
+            "row_idx": 55,
+            "title": "Software Engineer",
+            "company": "Picus Security",
+            "score": 4.1,
+            "link": "https://www.linkedin.com/jobs/view/999",
+            "status": "Easy Apply Yok",
+        },
+    ]
+    next_reset = datetime(2026, 12, 22, 11, 0, tzinfo=TZ_TR)
+    ext_calls = []
+    status_updates = []
+    recorded = []
+
+    class _FakeCVEngine:
+        profile = {"cv_preferences": {"mode": "catalog"}}
+
+        def resolve_cv_for_job(self, job):
+            return Path("Taylan_CV.pdf"), "catalog", "test"
+
+    class _FakeExternalClient:
+        def __init__(self, cv_path=None):
+            pass
+
+        def has_valid_session(self):
+            return True
+
+        def apply_to_job(self, link, cv_path=None, job_meta=None, dry_run=False, human_in_the_loop=True):
+            ext_calls.append(link)
+            return {"success": True, "ats": "lever", "external_url": "https://jobs.lever.co/picus/123"}
+
+    monkeypatch.setattr(main, "CVEngine", _FakeCVEngine)
+    monkeypatch.setattr(main, "ExternalApplyClient", _FakeExternalClient)
+    monkeypatch.setattr(
+        main,
+        "get_eligible_jobs_for_application",
+        lambda min_score, max_score, include_easy_apply_yok=False: list(ext_jobs) if include_easy_apply_yok else [],
+    )
+    monkeypatch.setattr(main, "update_job_status", lambda row_idx, status: status_updates.append((row_idx, status)) or True)
+    monkeypatch.setattr(main, "record_easy_apply", lambda **kwargs: recorded.append(kwargs))
+    monkeypatch.setattr(
+        main,
+        "get_daily_easy_apply_status",
+        lambda: {
+            "used": 35,
+            "limit": 35,
+            "remaining": 0,
+            "window_start": datetime(2026, 12, 21, 11, 0, tzinfo=TZ_TR),
+            "next_reset": next_reset,
+            "source": "gmail+local",
+            "gmail_count": 35,
+            "local_count": 0,
+        },
+    )
+    inputs = iter(["", "2"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
+
+    main.run_autonomous_applications()
+    capsys.readouterr()
+    assert ext_calls == ["https://www.linkedin.com/jobs/view/999"]
+    assert status_updates == [(55, "Başvuruldu")]
+    assert recorded == []

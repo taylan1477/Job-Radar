@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 from typing import Dict, Any, Optional, List
 
+from src.utils.config import GEMINI_MODEL
 from src.utils.text_norm import normalize_tr
 
 try:
@@ -26,6 +27,12 @@ class ApplicationGenerator:
 
     def __init__(self, profile_path: Path = CV_PROFILE_PATH, api_key: Optional[str] = None):
         self.profile = self._load_profile(profile_path)
+        if not (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")):
+            try:
+                from dotenv import load_dotenv
+                load_dotenv()
+            except Exception:
+                pass
         self.api_key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         self.client = None
         if GENAI_AVAILABLE and self.api_key:
@@ -85,7 +92,7 @@ class ApplicationGenerator:
 
         try:
             response = self.client.models.generate_content(
-                model="gemini-2.5-flash",
+                model=GEMINI_MODEL,
                 contents=prompt,
                 config=types.GenerateContentConfig(system_instruction=system_instruction)
             )
@@ -150,6 +157,8 @@ class ApplicationGenerator:
             "deneyim yılı", "deneyim süresi", "tecrübe yılı", "tecrübe süresi",
             "years of experience", "yıl deneyim", "years of work experience",
             "year of experience", "kaç sene",
+            "mezuniyetiniz sonrası toplam deneyim", "mezuniyet sonrası toplam deneyim",
+            "toplam deneyiminiz", "toplam iş deneyiminiz", "total work experience",
         )
         if any(ph in q for ph in phrases):
             return True
@@ -204,7 +213,9 @@ class ApplicationGenerator:
         if is_years:
             # 1. Öncelikli ve Spesifik Teknoloji Eşleştirmeleri
             # Not: 'C#/.NET' soruları csharp (3) olarak yanıtlanır; saf '.NET Core' soruları 1 kalır.
-            if any(w in q_lower for w in ["c#", "csharp"]):
+            if any(ph in q_lower for ph in ["mezuniyet", "toplam deneyim", "toplam iş deneyim", "total experience", "total work experience"]):
+                target_val = str(answers.get("post_graduation_experience", exp.get("software_general", 3)))
+            elif any(w in q_lower for w in ["c#", "csharp"]):
                 target_val = str(exp.get("csharp", 3))
             elif any(w in q_lower for w in [".net core", "asp.net core", ".net", "dotnet", "asp.net"]):
                 target_val = str(exp.get("dotnet", 1))
@@ -239,89 +250,10 @@ class ApplicationGenerator:
             return target_val
 
         # -------------------------------------------------------------
-        # 1. Konuşma Dilleri (Spoken Languages) - Yeterlilik Seviyesi
-        # -------------------------------------------------------------
-        # A) Çince / Mandarin (Aday bilmiyor -> Yok / None / Hayır / 1 yıl)
-        if any(w in q_lower for w in ["çince", "chinese", "mandarin", "zh-cn"]):
-            if valid_options:
-                return self._match_option(
-                    valid_options, 
-                    ["none", "yok", "bilmiyorum", "hayır", "no", "not applicable", "başlangıç", "elementary", "basic", "temel", "1"],
-                    default_index=len(valid_options) - 1
-                )
-            if any(w in q_lower for w in ["biliyor", "speak", "fluent", "yetkin"]):
-                return "Hayır"
-            return "Yok"
-
-        # B) Diğer Yabancı Diller (Fransızca, İspanyolca, Rusça, Arapça, İtalyanca, Japonca vb.)
-        foreign_langs = ["fransızca", "french", "ispanyolca", "spanish", "rusça", "russian", "arapça", "arabic", "italyanca", "italian", "japonca", "japanese"]
-        if any(w in q_lower for w in foreign_langs):
-            if valid_options:
-                return self._match_option(
-                    valid_options,
-                    ["none", "yok", "bilmiyorum", "hayır", "no", "başlangıç", "elementary", "basic", "1"],
-                    default_index=len(valid_options) - 1
-                )
-            return "Yok"
-
-        # C) İngilizce (Aday: İleri Düzey / Professional Working C1)
-        if any(w in q_lower for w in ["ingilizce", "english"]):
-            if valid_options:
-                return self._match_option(
-                    valid_options,
-                    ["full professional", "professional working", "professional", "ileri", "fluent", "c1", "c2", "b2", "akıcı", "proficient"],
-                    default_index=0
-                )
-            if any(w in q_lower for w in ["yıl", "year", "deneyim", "experience", "kaç"]):
-                return "5"
-            return answers.get("english_level", "İleri Seviye (Professional)")
-
-        # D) Almanca (Aday: Başlangıç / Elementary A1-A2)
-        if any(w in q_lower for w in ["almanca", "german", "deutsch"]):
-            if valid_options:
-                return self._match_option(
-                    valid_options,
-                    ["elementary", "basic", "temel", "başlangıç", "a1", "a2"],
-                    default_index=0
-                )
-            if any(w in q_lower for w in ["yıl", "year", "deneyim", "experience", "kaç"]):
-                return "1"
-            return answers.get("german_level", "Başlangıç (Basic)")
-
-        # E) Türkçe (Aday: Anadili / Native)
-        if any(w in q_lower for w in ["türkçe", "turkish"]):
-            if valid_options:
-                return self._match_option(
-                    valid_options,
-                    ["native", "anadili", "ana dil", "bilingual", "ileri"],
-                    default_index=0
-                )
-            return "Anadili (Native)"
-
-        # -------------------------------------------------------------
-        # 2. Vize, İkamet, Taşınma, İletişim ve Yasal İzinler
-        # -------------------------------------------------------------
-        # Telefon Ülke Kodu (Phone Country Code) - Asla Andorra vb. seçilmemeli
-        if any(w in q_lower for w in ["ülke kodu", "country code", "phone code", "phone country", "dialing code"]):
-            if valid_options:
-                return self._match_option(
-                    valid_options,
-                    ["turkey (+90)", "türkiye (+90)", "+90", "turkey", "türkiye"],
-                    default_index=0
-                )
-            return "Turkey (+90)"
-
-        # Ülke / Vatandaşlık (Country / Citizenship)
-        if any(w in q_lower for w in ["vatandaş", "citizen", "residence country", "yaşadığınız ülke"]):
-            if valid_options:
-                return self._match_option(valid_options, ["turkey", "türkiye"])
-            return "Türkiye"
-
-        # Telefon Numarası
-        if any(w in q_lower for w in ["telefon", "phone number", "mobile", "cep no"]):
-            return self.profile.get("personal_info", {}).get("phone", "+90 555 555 5555")
-
         # Maaş ve Ücret Beklentisi (Salary / Compensation)
+        # Not: 'Turkish Liras' gibi para birimleri dil kuralıyla karışmaması için
+        # konuşma dilleri kontrolünden önce çalışır.
+        # -------------------------------------------------------------
         if self.is_salary_question(q_clean):
             is_fx = any(w in q_lower for w in ["usd", "$", "eur", "€", "dolar", "dollar"])
             is_annual = any(w in q_lower for w in ["yıllık", "yillik", "annual", "yearly", "per year", "sene başına", "sene basina"])
@@ -376,6 +308,89 @@ class ApplicationGenerator:
                 )
             return salary_val
 
+        # -------------------------------------------------------------
+        # 1. Konuşma Dilleri (Spoken Languages) - Yeterlilik Seviyesi
+        # -------------------------------------------------------------
+        # A) Çince / Mandarin (Aday bilmiyor -> Yok / None / Hayır / 1 yıl)
+        if any(w in q_lower for w in ["çince", "chinese", "mandarin", "zh-cn"]):
+            if valid_options:
+                return self._match_option(
+                    valid_options, 
+                    ["none", "yok", "bilmiyorum", "hayır", "no", "not applicable", "başlangıç", "elementary", "basic", "temel", "1"],
+                    default_index=len(valid_options) - 1
+                )
+            if any(w in q_lower for w in ["biliyor", "speak", "fluent", "yetkin"]):
+                return "Hayır"
+            return "Yok"
+
+        # B) Diğer Yabancı Diller (Fransızca, İspanyolca, Rusça, Arapça, İtalyanca, Japonca vb.)
+        foreign_langs = ["fransızca", "french", "ispanyolca", "spanish", "rusça", "russian", "arapça", "arabic", "italyanca", "italian", "japonca", "japanese"]
+        if any(w in q_lower for w in foreign_langs):
+            if valid_options:
+                return self._match_option(
+                    valid_options,
+                    ["none", "yok", "bilmiyorum", "hayır", "no", "başlangıç", "elementary", "basic", "1"],
+                    default_index=len(valid_options) - 1
+                )
+            return "Yok"
+
+        # C) İngilizce (Aday: İleri Düzey / Professional Working C1)
+        if any(w in q_lower for w in ["ingilizce", "english"]):
+            if valid_options:
+                return self._match_option(
+                    valid_options,
+                    ["full professional", "professional working", "professional", "ileri", "fluent", "c1", "c2", "b2", "akıcı", "proficient"],
+                    default_index=0
+                )
+            if any(w in q_lower for w in ["yıl", "year", "deneyim", "experience", "kaç"]):
+                return "5"
+            return answers.get("english_level", "İleri Seviye (Professional)")
+
+        # D) Almanca (Aday: Başlangıç / Elementary A1-A2)
+        if any(w in q_lower for w in ["almanca", "german", "deutsch"]):
+            if valid_options:
+                return self._match_option(
+                    valid_options,
+                    ["elementary", "basic", "temel", "başlangıç", "a1", "a2"],
+                    default_index=0
+                )
+            if any(w in q_lower for w in ["yıl", "year", "deneyim", "experience", "kaç"]):
+                return "1"
+            return answers.get("german_level", "Başlangıç (Basic)")
+
+        # E) Türkçe (Aday: Anadili / Native)
+        if any(w in q_lower for w in ["türkçe", "turkish"]) and "turkish lira" not in q_lower:
+            if valid_options:
+                return self._match_option(
+                    valid_options,
+                    ["native", "anadili", "ana dil", "bilingual", "ileri"],
+                    default_index=0
+                )
+            return "Anadili (Native)"
+
+        # -------------------------------------------------------------
+        # 2. Vize, İkamet, Taşınma, İletişim ve Yasal İzinler
+        # -------------------------------------------------------------
+        # Telefon Ülke Kodu (Phone Country Code) - Asla Andorra vb. seçilmemeli
+        if any(w in q_lower for w in ["ülke kodu", "country code", "phone code", "phone country", "dialing code"]):
+            if valid_options:
+                return self._match_option(
+                    valid_options,
+                    ["turkey (+90)", "türkiye (+90)", "+90", "turkey", "türkiye"],
+                    default_index=0
+                )
+            return "Turkey (+90)"
+
+        # Ülke / Vatandaşlık (Country / Citizenship)
+        if any(w in q_lower for w in ["vatandaş", "citizen", "residence country", "yaşadığınız ülke"]):
+            if valid_options:
+                return self._match_option(valid_options, ["turkey", "türkiye"])
+            return "Türkiye"
+
+        # Telefon Numarası
+        if any(w in q_lower for w in ["telefon", "phone number", "mobile", "cep no"]):
+            return self.profile.get("personal_info", {}).get("phone", "+90 555 555 5555")
+
         if any(w in q_lower for w in ["sponsor", "vize", "visa"]):
             if valid_options:
                 return self._match_option(valid_options, ["hayır", "no", "ihtiyacım yok", "not required"])
@@ -417,24 +432,36 @@ class ApplicationGenerator:
                 return self._match_option(valid_options, ["muaf", "tamamlandı", "yapıldı", "completed", "exempt", "evet", "yes"])
             return answers.get("military_service", "Muaf")
 
-        if any(w in q_lower for w in ["ehliyet", "license", "driver"]):
+        if any(w in q_lower for w in [
+            "ehliyet", "sürücü belge", "surucu belge", "sürücü",
+            "driver's license", "driving license", "license", "driver",
+        ]):
+            is_yes_no_q = any(w in q_lower for w in (
+                "var mı", "var mi", "sahip misiniz", "bulunuyor mu",
+                "do you have", "have a valid",
+            ))
             if valid_options:
-                return self._match_option(valid_options, ["b", "evet", "yes", "var"])
+                prefs = ["evet", "yes", "var", "b"] if is_yes_no_q else ["b", "evet", "yes", "var"]
+                return self._match_option(valid_options, prefs)
+            if is_yes_no_q:
+                return "Evet" if any(w in q_lower for w in ("ehliyet", "sürücü", "surucu", "var m")) else "Yes"
             return answers.get("driver_license", "B")
 
         # -------------------------------------------------------------
         # 2b. Doğruluk Beyanı, Önceki Çalışma, Tanıdık ve Adli Sicil Soruları
         # (Teknik beceri kontrolünden önce çalışır ki şirket adı kuralı ezmesin)
         # -------------------------------------------------------------
-        # Doğruluk / Başvuru Onay Beyanı -> YES / Evet
+        # Doğruluk / Başvuru Onay Beyanı ve Bağlı/Grup Şirket KVKK Değerlendirme Onayı -> YES / Evet
         if any(ph in q_lower for ph in [
             "i certify", "certify that the information", "correct to the best of my knowledge",
             "true and complete", "accurate and complete", "falsify information",
             "refusing to hire", "bilgilerin doğruluğunu", "doğru ve eksiksiz", "beyan ederim",
+            "consent to the evaluation", "affiliated companies", "subsidiary",
+            "bağlı şirket", "grup şirket", "kvkk", "privacy policy",
         ]):
             if valid_options:
                 return self._match_option(valid_options, ["yes", "evet", "true", "onaylıyorum", "kabul"], default_index=0)
-            return "Evet" if any(w in q_lower for w in ("doğru", "beyan", "onay")) else "Yes"
+            return "Evet" if any(w in q_lower for w in ("doğru", "beyan", "onay", "bağlı", "grup", "kvkk")) else "Yes"
 
         # Daha önce bu şirkette çalışma -> No / Hayır
         if (
@@ -473,6 +500,42 @@ class ApplicationGenerator:
             if valid_options:
                 return self._match_option(valid_options, ["no", "hayır", "hayir"], default_index=len(valid_options) - 1)
             return "Hayır" if any(w in q_lower for w in ("adli", "sabıka", "hüküm", "mahkum", "dava")) else "No"
+
+        # -------------------------------------------------------------
+        # 2c. Akademik / Savunma Sanayii Ön Eleme Soruları
+        # -------------------------------------------------------------
+        # ÖSYM / YKS Yerleştirme Sıralaması
+        if any(ph in q_lower for ph in ["ösym", "osym", "yks sıralama", "yks siralama"]) or (
+            any(ph in q_lower for ph in ["yerleştiğiniz", "yerlestiginiz"]) and any(w in q_lower for w in ["sıralama", "siralama"])
+        ):
+            ranking = str(answers.get("osym_ranking", "143000"))
+            if valid_options:
+                return self._match_option(valid_options, [ranking, "143000", "143.000", "100000"], default_index=0)
+            return ranking
+
+        # Lisans Not Ortalaması (GPA / AGNO / GANO)
+        if any(ph in q_lower for ph in ["not ortalama", "agno", "gano", "grade point average"]) or re.search(r"\bgpa\b", q_lower):
+            gpa_val = str(answers.get("gpa", "3.09"))
+            if valid_options:
+                return self._match_option(valid_options, [gpa_val, gpa_val.replace(".", ","), "3.0", "3.00"], default_index=0)
+            return gpa_val
+
+        # TÜBİTAK / Sanayi Bakanlığı / AB projelerinde araştırmacı veya bursiyer
+        if any(ph in q_lower for ph in [
+            "tübitak", "tubitak", "sanayi ve teknoloji bakanlığı",
+            "sanayi ve teknoloji bakanligi", "bursiyer", "araştırmacı veya bursiyer",
+        ]):
+            ans_tubitak = str(answers.get("tubitak_researcher", "Hayır"))
+            if valid_options:
+                return self._match_option(valid_options, ["hayır", "hayir", "no"], default_index=len(valid_options) - 1)
+            return ans_tubitak
+
+        # ALES 90+ (kelime sınırı ile 'sales' yanlış eşleşmesini önler)
+        if re.search(r"\bales\b", q_lower) or "akademik personel ve lisansüstü" in q_lower or "akademik personel ve lisansustu" in q_lower:
+            ans_ales = str(answers.get("ales_90_plus", "Hayır"))
+            if valid_options:
+                return self._match_option(valid_options, ["hayır", "hayir", "no"], default_index=len(valid_options) - 1)
+            return ans_ales
 
         # -------------------------------------------------------------
         # 3. Teknik Beceriler ve Deneyim Yılları
@@ -549,7 +612,7 @@ class ApplicationGenerator:
             )
             try:
                 res = self.client.models.generate_content(
-                    model="gemini-2.5-flash",
+                    model=GEMINI_MODEL,
                     contents=prompt,
                     config=types.GenerateContentConfig(system_instruction=system_instruction)
                 )
