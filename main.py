@@ -14,17 +14,18 @@ from src.clients.sheets_client import (
     _get_sheet, append_jobs, clear_unmarked_jobs, fix_sheet,
     get_eligible_jobs_for_application, update_job_status, get_applied_jobs
 )
-from src.clients.easy_apply_client import LinkedInEasyApplyClient, is_valid_linkedin_url
+from src.clients.easy_apply_client import LinkedInEasyApplyClient, is_valid_linkedin_url, is_linkedin_job_url
 from src.clients.external_apply_client import ExternalApplyClient, is_valid_http_url
 from src.clients.email_client import EmailClient, extract_emails
 from src.clients.gmail_tracker import GmailTracker
 from src.core.email_classifier import EmailClassifier
 from src.core.application_generator import ApplicationGenerator
-from src.core.cv_engine import CVEngine
+from src.core.cv_engine import CVEngine, clear_temp_cover_letters
 from src.utils.config import (
     MIN_APPLICATION_SCORE, MAX_APPLICATION_SCORE, MAX_APPLICATIONS_PER_RUN,
     DAILY_EASY_APPLY_LIMIT, DAILY_EASY_APPLY_RESET_HOUR,
-    APPLICATION_DELAY_RANGE, CV_PATH, GMAIL_USER, GMAIL_APP_PASSWORD
+    APPLICATION_DELAY_RANGE, CV_PATH, TEMP_COVER_LETTER_DIR,
+    GMAIL_USER, GMAIL_APP_PASSWORD
 )
 from src.utils.quota import get_daily_easy_apply_status, record_easy_apply
 from src.utils.text_norm import normalize_tr
@@ -270,7 +271,7 @@ def run_autonomous_applications():
             max_score=max_score,
             include_easy_apply_yok=False,
         )
-        eligible_jobs = [j for j in eligible_jobs if is_valid_linkedin_url(j.get("link", ""))]
+        eligible_jobs = [j for j in eligible_jobs if is_linkedin_job_url(j.get("link", ""))]
         if not eligible_jobs:
             print("\n  [BİLGİ] LinkedIn Easy Apply için uygun yeni ilan bulunamadı.")
             print(f"  (Tabloda {min_score:.1f} - {max_score:.1f} aralığındaki tüm uygun ilanlara başvurulmuş olabilir).")
@@ -286,7 +287,7 @@ def run_autonomous_applications():
         eligible_jobs = [
             j for j in eligible_jobs
             if (
-                is_valid_linkedin_url(j.get("link", ""))
+                is_linkedin_job_url(j.get("link", ""))
                 and str(j.get("status", "")).strip().lower() == "easy apply yok"
             )
             or (
@@ -307,106 +308,125 @@ def run_autonomous_applications():
     print(f"  [KOTA] Bu oturumda {MAX_APPLICATIONS_PER_RUN} başarılı başvuruya ulaşılana kadar ilanlar taranacak.\n")
 
     easy_client = LinkedInEasyApplyClient(cv_path=CV_PATH, allow_cv_upload=False) if channel_choice == "1" else None
-    external_client = ExternalApplyClient(cv_path=CV_PATH) if channel_choice == "2" else None
+    external_client = None
+    if channel_choice == "2":
+        clear_temp_cover_letters(TEMP_COVER_LETTER_DIR)
+        external_client = ExternalApplyClient(
+            cv_path=CV_PATH,
+            cv_engine=cv_engine,
+            cover_letter_dir=TEMP_COVER_LETTER_DIR,
+        )
 
     successful_count = 0
 
-    for idx, job in enumerate(eligible_jobs, 1):
-        if successful_count >= MAX_APPLICATIONS_PER_RUN:
-            break
-
-        print("\n" + "─" * 56)
-        print(f"  [{idx}/{len(eligible_jobs)} | Başarılı: {successful_count}/{MAX_APPLICATIONS_PER_RUN}] {job['title']} — {job['company']} ({job['score']:.1f})")
-
-        # Dinamik CV Çözümleme (Mod 1 Katalog veya Mod 2 Sıcak JIT PDF)
-        selected_cv, cv_mode, cv_reason = cv_engine.resolve_cv_for_job(job)
-        print(f"  CV: {selected_cv.name}")
-
-        link = job.get("link", "")
-        applied = False
-
-        # --- Kanal 1: LinkedIn Easy Apply ---
-        if channel_choice == "1":
-            if daily_ea_used >= daily_ea_limit:
-                _print_daily_limit_warning(daily_ea_used, daily_ea_limit, daily_next_reset)
+    try:
+        for idx, job in enumerate(eligible_jobs, 1):
+            if successful_count >= MAX_APPLICATIONS_PER_RUN:
                 break
 
-            if not easy_client.has_valid_session():
-                print("  [UYARI] LinkedIn session dosyası bulunamadı. Lütfen önce Menü 7'den oturum açın.")
-                break
+            print("\n" + "─" * 56)
+            print(f"  [{idx}/{len(eligible_jobs)} | Başarılı: {successful_count}/{MAX_APPLICATIONS_PER_RUN}] {job['title']} — {job['company']} ({job['score']:.1f})")
 
-            result = easy_client.apply_to_job(job["link"], dry_run=False, human_in_the_loop=True, cv_path=selected_cv)
+            # Dinamik CV Çözümleme (Mod 1 Katalog veya Mod 2 Sıcak JIT PDF)
+            selected_cv, cv_mode, cv_reason = cv_engine.resolve_cv_for_job(job)
+            if channel_choice == "2":
+                print(f"  Önerilen CV : {selected_cv.name}")
+                print(f"  CV Yolu     : {selected_cv.resolve()}")
+                print(f"  Gerekçe     : {cv_reason}")
+            else:
+                print(f"  CV: {selected_cv.name}")
 
-            if result.get("success") and not result.get("dry_run"):
-                daily_ea_used += 1
-                record_easy_apply(min_window_count=daily_ea_used)
-                if update_job_status(job["row_idx"], "Başvuruldu"):
-                    print(f"  ✓ Başvuruldu (Satır {job['row_idx']} güncellendi | Günlük EA: {daily_ea_used}/{daily_ea_limit})")
-                else:
-                    print(f"  ⚠ Başvuruldu ama Sheets güncellenemedi (Satır {job['row_idx']} | Günlük EA: {daily_ea_used}/{daily_ea_limit})")
-                applied = True
-                successful_count += 1
+            link = job.get("link", "")
+            applied = False
+
+            # --- Kanal 1: LinkedIn Easy Apply ---
+            if channel_choice == "1":
                 if daily_ea_used >= daily_ea_limit:
                     _print_daily_limit_warning(daily_ea_used, daily_ea_limit, daily_next_reset)
                     break
-            elif result.get("already_applied"):
-                if update_job_status(job["row_idx"], "Başvuruldu"):
-                    print("  • Zaten başvurulmuş → 'Başvuruldu' işaretlendi (kotadan düşülmedi)")
+
+                if not easy_client.has_valid_session():
+                    print("  [UYARI] LinkedIn session dosyası bulunamadı. Lütfen önce Menü 7'den oturum açın.")
+                    break
+
+                result = easy_client.apply_to_job(job["link"], dry_run=False, human_in_the_loop=True, cv_path=selected_cv)
+
+                if result.get("success") and not result.get("dry_run"):
+                    daily_ea_used += 1
+                    record_easy_apply(min_window_count=daily_ea_used)
+                    if update_job_status(job["row_idx"], "Başvuruldu"):
+                        print(f"  ✓ Başvuruldu (Satır {job['row_idx']} güncellendi | Günlük EA: {daily_ea_used}/{daily_ea_limit})")
+                    else:
+                        print(f"  ⚠ Başvuruldu ama Sheets güncellenemedi (Satır {job['row_idx']} | Günlük EA: {daily_ea_used}/{daily_ea_limit})")
+                    applied = True
+                    successful_count += 1
+                    if daily_ea_used >= daily_ea_limit:
+                        _print_daily_limit_warning(daily_ea_used, daily_ea_limit, daily_next_reset)
+                        break
+                elif result.get("already_applied"):
+                    if update_job_status(job["row_idx"], "Başvuruldu"):
+                        print("  • Zaten başvurulmuş → 'Başvuruldu' işaretlendi (kotadan düşülmedi)")
+                    else:
+                        print(f"  ⚠ Zaten başvurulmuş ama Sheets güncellenemedi (Satır {job['row_idx']})")
+                elif result.get("is_expired"):
+                    update_job_status(job["row_idx"], "Süre Bitti")
+                    print("  • Süre Bitti olarak işaretlendi")
+                elif result.get("no_easy_apply") or result.get("is_external"):
+                    update_job_status(job["row_idx"], "Easy Apply Yok")
+                    print("  • Easy Apply Yok olarak işaretlendi (kotadan düşülmedi)")
+                elif result.get("session_expired"):
+                    print(f"  [OTURUM BİTTİ] {result.get('reason')}")
+                    break
                 else:
-                    print(f"  ⚠ Zaten başvurulmuş ama Sheets güncellenemedi (Satır {job['row_idx']})")
-            elif result.get("is_expired"):
-                update_job_status(job["row_idx"], "Süre Bitti")
-                print("  • Süre Bitti olarak işaretlendi")
-            elif result.get("no_easy_apply") or result.get("is_external"):
-                update_job_status(job["row_idx"], "Easy Apply Yok")
-                print("  • Easy Apply Yok olarak işaretlendi (kotadan düşülmedi)")
-            elif result.get("session_expired"):
-                print(f"  [OTURUM BİTTİ] {result.get('reason')}")
-                break
+                    print(f"  • Atlandı: {result.get('reason', 'Başvuru tamamlanamadı.')}")
+
+            # --- Kanal 2: Harici Başvurular (ATS / Genel Form) ---
             else:
-                print(f"  • Atlandı: {result.get('reason', 'Başvuru tamamlanamadı.')}")
+                if is_valid_linkedin_url(link) and not external_client.has_valid_session():
+                    print("  [UYARI] LinkedIn yönlendirmesi için session dosyası bulunamadı. Lütfen önce Menü 7'den oturum açın.")
+                    continue
 
-        # --- Kanal 2: Harici Başvurular (ATS / Genel Form) ---
-        else:
-            if is_valid_linkedin_url(link) and not external_client.has_valid_session():
-                print("  [UYARI] LinkedIn yönlendirmesi için session dosyası bulunamadı. Lütfen önce Menü 7'den oturum açın.")
-                continue
+                result = external_client.apply_to_job(
+                    link,
+                    cv_path=selected_cv,
+                    job_meta=job,
+                    dry_run=False,
+                    human_in_the_loop=True,
+                    prompt_cover_letter_pdf=True,
+                )
 
-            result = external_client.apply_to_job(
-                link,
-                cv_path=selected_cv,
-                job_meta=job,
-                dry_run=False,
-                human_in_the_loop=True,
-            )
-
-            if result.get("success") and not result.get("dry_run"):
-                if update_job_status(job["row_idx"], "Başvuruldu"):
-                    print(f"  ✓ Harici başvuru tamamlandı (Satır {job['row_idx']} güncellendi)")
+                if result.get("success") and not result.get("dry_run"):
+                    if update_job_status(job["row_idx"], "Başvuruldu"):
+                        print(f"  ✓ Harici başvuru tamamlandı (Satır {job['row_idx']} güncellendi)")
+                    else:
+                        print(f"  ⚠ Harici başvuru tamamlandı ama Sheets güncellenemedi (Satır {job['row_idx']})")
+                    applied = True
+                    successful_count += 1
+                elif result.get("already_applied"):
+                    if update_job_status(job["row_idx"], "Başvuruldu"):
+                        print("  • Zaten başvurulmuş → 'Başvuruldu' işaretlendi (kotadan düşülmedi)")
+                    else:
+                        print(f"  ⚠ Zaten başvurulmuş ama Sheets güncellenemedi (Satır {job['row_idx']})")
+                elif result.get("is_expired"):
+                    update_job_status(job["row_idx"], "Süre Bitti")
+                    print("  • Süre Bitti olarak işaretlendi")
+                elif result.get("session_expired"):
+                    print(f"  [OTURUM BİTTİ] {result.get('reason')}")
                 else:
-                    print(f"  ⚠ Harici başvuru tamamlandı ama Sheets güncellenemedi (Satır {job['row_idx']})")
-                applied = True
-                successful_count += 1
-            elif result.get("already_applied"):
-                if update_job_status(job["row_idx"], "Başvuruldu"):
-                    print("  • Zaten başvurulmuş → 'Başvuruldu' işaretlendi (kotadan düşülmedi)")
-                else:
-                    print(f"  ⚠ Zaten başvurulmuş ama Sheets güncellenemedi (Satır {job['row_idx']})")
-            elif result.get("is_expired"):
-                update_job_status(job["row_idx"], "Süre Bitti")
-                print("  • Süre Bitti olarak işaretlendi")
-            elif result.get("session_expired"):
-                print(f"  [OTURUM BİTTİ] {result.get('reason')}")
-            else:
-                print(f"  • Atlandı: {result.get('reason', 'Harici başvuru tamamlanamadı.')}")
+                    print(f"  • Atlandı: {result.get('reason', 'Harici başvuru tamamlanamadı.')}")
 
-        # Başvuru yapıldıysa human-like bekleme (LinkedIn güvenlik önlemi)
-        if applied and successful_count < MAX_APPLICATIONS_PER_RUN and idx < len(eligible_jobs):
-            delay = random.randint(APPLICATION_DELAY_RANGE[0], APPLICATION_DELAY_RANGE[1])
-            for s in range(delay, 0, -1):
-                print(f"\r  Sonraki ilan için bekleniyor: {s:2d}s... ", end="", flush=True)
-                time.sleep(1)
-            print("\r                                         \r", end="", flush=True)
+            # Başvuru yapıldıysa human-like bekleme (LinkedIn güvenlik önlemi)
+            if applied and successful_count < MAX_APPLICATIONS_PER_RUN and idx < len(eligible_jobs):
+                delay = random.randint(APPLICATION_DELAY_RANGE[0], APPLICATION_DELAY_RANGE[1])
+                for s in range(delay, 0, -1):
+                    print(f"\r  Sonraki ilan için bekleniyor: {s:2d}s... ", end="", flush=True)
+                    time.sleep(1)
+                print("\r                                         \r", end="", flush=True)
+    finally:
+        if channel_choice == "2":
+            removed_pdfs = clear_temp_cover_letters(TEMP_COVER_LETTER_DIR)
+            if removed_pdfs > 0:
+                print(f"\n  [TEMİZLİK] Geçici Cover Letter klasörü temizlendi ({removed_pdfs} PDF silindi).")
 
     print("\n" + "=" * 60)
     print(f"  Otonom Başvuru Oturumu Tamamlandı! Başarılı Başvuru: {successful_count}")
@@ -431,76 +451,148 @@ def run_gmail_sync():
 
     print("  [1/3] Son 30 güne ait e-postalar Gmail'den çekiliyor...")
     emails = tracker.fetch_recent_emails(days=30, limit=500)
-    print(f"  [BİLGİ] {len(emails)} adet e-posta tarandı.")
-
     if not emails:
         print("  Gelen kutusunda taranacak e-posta bulunamadı.")
+        print("=" * 60 + "\n")
         return
 
-    print("  [2/3] Google Sheets'teki mevcut başvurular okunuyor...")
     applied_jobs = get_applied_jobs()
-    print(f"  [BİLGİ] Tabloda {len(applied_jobs)} adet aktif/başvurulmuş kayıt bulundu.")
+    print(f"  Taranan: {len(emails)} e-posta | Takip edilen başvuru: {len(applied_jobs)}\n")
 
-    print("  [3/3] E-postalar sınıflandırılıyor ve eşleştiriliyor...\n")
     classifier = EmailClassifier()
-    updated_count = 0
+    _tr_ascii = str.maketrans("çğıöşü", "cgiosu")
+    _company_stopwords = {
+        "a", "s", "as", "ltd", "sti", "inc", "llc", "corp", "gmbh", "co",
+        "company", "sirketi", "anonim", "sanayi", "ticaret", "bilisim",
+        "teknoloji", "teknolojileri", "enerji", "yazilim", "danismanlik",
+        "hizmetleri", "savunma", "group", "holding", "turkiye", "turkey",
+    }
+
+    def _fold(val: str) -> str:
+        return normalize_tr(val or "").translate(_tr_ascii).strip()
+
+    def _core_company_tokens(val: str) -> set:
+        return {
+            tok for tok in re.findall(r"[a-z0-9]+", _fold(val))
+            if len(tok) >= 3 and tok not in _company_stopwords
+        }
+
+    interviews = []
+    updated_items = []
+    failed_updates = []
+    unmatched_items = []
+    already_synced_count = 0
 
     for em in emails:
         result = classifier.classify_email(em)
         status = result.get("status")
 
-        # Sadece Mülakat veya Reddedildi sonuçları tabloyu günceller
-        if status in ("Mülakat", "Reddedildi"):
-            _tr_ascii = str.maketrans("çğıöşü", "cgiosu")
+        if status not in ("Mülakat", "Reddedildi"):
+            continue
 
-            def _fold(val: str) -> str:
-                return normalize_tr(val or "").translate(_tr_ascii).strip()
+        detected_company_raw = result.get("extracted_company", "") or "Firma Bilinmiyor"
+        detected_company = _fold(result.get("extracted_company", ""))
+        subject = (em.get("subject") or "").strip()
+        norm_subject = _fold(subject)
+        norm_body = _fold(em.get("body", ""))
+        subject_words = set(re.findall(r"\w+", norm_subject))
 
-            detected_company = _fold(result.get("extracted_company", ""))
-            reason = result.get("reason", "")
-            subject = em.get("subject", "")
-            norm_subject = _fold(subject)
-            norm_body = _fold(em.get("body", ""))
-            subject_words = set(re.findall(r"\w+", norm_subject))
+        def _title_overlap(j):
+            t_words = set(re.findall(r"\w+", _fold(j.get("title", ""))))
+            return len(t_words & subject_words)
 
-            # Türkçe İ/I/ı/ç/ğ/ö/ş/ü uyumlu şirket eşleştirmesi
-            candidates = []
-            if detected_company and len(detected_company) >= 3:
-                for job in applied_jobs:
-                    job_comp = _fold(job.get("company", ""))
-                    if len(job_comp) >= 3 and (detected_company in job_comp or job_comp in detected_company):
+        # 1) Türkçe İ/I/ı/ç/ğ/ö/ş/ü uyumlu alt-metin eşleştirmesi
+        candidates = []
+        if detected_company and len(detected_company) >= 3:
+            for job in applied_jobs:
+                job_comp = _fold(job.get("company", ""))
+                if len(job_comp) >= 3 and (detected_company in job_comp or job_comp in detected_company):
+                    candidates.append(job)
+
+        # 2) Konu veya gövdede şirket adı araması
+        if not candidates:
+            for job in applied_jobs:
+                job_comp = _fold(job.get("company", ""))
+                if len(job_comp) >= 4 and (job_comp in norm_subject or job_comp in norm_body):
+                    candidates.append(job)
+
+        # 3) Çekirdek şirket kelimesi eşleştirmesi (örn. 'Astor Enerji' <-> 'ASTOR A.Ş.')
+        if not candidates:
+            det_tokens = _core_company_tokens(detected_company)
+            for job in applied_jobs:
+                job_tokens = _core_company_tokens(job.get("company", ""))
+                shared = det_tokens & job_tokens
+                if not shared:
+                    continue
+                if len(shared) >= 2:
+                    candidates.append(job)
+                else:
+                    tok = next(iter(shared))
+                    if len(tok) >= 4 and (_title_overlap(job) >= 1 or tok in norm_subject):
                         candidates.append(job)
 
-            # Tam şirket eşleşmesi yoksa konu veya metinde geçen şirket adlarına bak
-            if not candidates:
-                for job in applied_jobs:
-                    job_comp = _fold(job.get("company", ""))
-                    if len(job_comp) >= 4 and (job_comp in norm_subject or job_comp in norm_body):
-                        candidates.append(job)
+        matched_job = max(candidates, key=_title_overlap) if candidates else None
+        sheet_status = "Favori" if status == "Mülakat" else status
 
-            matched_job = None
-            if candidates:
-                def _title_overlap(j):
-                    t_words = set(re.findall(r"\w+", _fold(j.get("title", ""))))
-                    return len(t_words & subject_words)
-                matched_job = max(candidates, key=_title_overlap)
+        if not matched_job:
+            unmatched_items.append((status, detected_company_raw, subject[:70]))
+            continue
 
-            if matched_job:
-                row_idx = matched_job["row_idx"]
-                curr_status = matched_job["status"]
+        row_idx = matched_job["row_idx"]
+        curr_status = matched_job["status"]
+        if curr_status == sheet_status:
+            already_synced_count += 1
+            continue
 
-                if curr_status != status:
-                    print(f"  [EŞLEŞTİ] Firma: {matched_job['company']} -> Yeni Durum: [{status}]")
-                    print(f"            Neden: {reason}")
-                    update_job_status(row_idx, status)
-                    matched_job["status"] = status  # Yerel kopyayı güncelle
-                    updated_count += 1
+        if update_job_status(row_idx, sheet_status):
+            matched_job["status"] = sheet_status
+            if status == "Mülakat":
+                interviews.append((matched_job["company"], matched_job["title"], row_idx, sheet_status))
             else:
-                print(f"  [BİLGİ] Tespit Edilen Sonuç: [{status}] - {result.get('extracted_company', 'Firma Bilinmiyor')}")
-                print(f"          Konu: {subject[:60]}")
+                updated_items.append((sheet_status, matched_job["company"], matched_job["title"], row_idx))
+        else:
+            failed_updates.append((sheet_status, matched_job["company"], row_idx))
 
-    print("\n" + "=" * 60)
-    print(f"  Gmail Senkronizasyonu Tamamlandı! Güncellenen Satır: {updated_count}")
+    if interviews:
+        print(f"  ★ Mülakat / Değerlendirme ({len(interviews)}):")
+        for comp, title, row_idx, s_status in interviews:
+            print(f"    • {comp} — {title[:50]} (Satır {row_idx} -> {s_status})")
+        print()
+
+    if updated_items:
+        print(f"  ✓ Güncellenenler ({len(updated_items)}):")
+        for s_status, comp, title, row_idx in updated_items:
+            print(f"    • [{s_status}] {comp} — {title[:50]} (Satır {row_idx})")
+        print()
+
+    if failed_updates:
+        print(f"  ✗ Güncellenemeyenler ({len(failed_updates)}):")
+        for s_status, comp, row_idx in failed_updates:
+            print(f"    • [{s_status}] {comp} (Satır {row_idx})")
+        print()
+
+    if unmatched_items:
+        print(f"  • Eşleşmeyen Yanıtlar ({len(unmatched_items)}):")
+        for st_label, comp, subj in unmatched_items:
+            print(f"    • [{st_label}] {comp} — {subj}")
+        print()
+
+    rate_limited = getattr(classifier, "rate_limited_count", 0)
+    llm_errors = getattr(classifier, "llm_error_count", 0)
+    if rate_limited:
+        print(f"  ⚠ Uyarı: Gemini ücretsiz hız sınırına (429) ulaşıldı; {rate_limited} e-posta LLM ile incelenemedi.\n")
+    if llm_errors:
+        print(f"  ⚠ Uyarı: {llm_errors} e-posta LLM hatası nedeniyle atlandı.\n")
+
+    total_updated = len(interviews) + len(updated_items)
+    if total_updated == 0 and not unmatched_items and not failed_updates:
+        print("  Yeni yanıt veya güncellenecek kayıt bulunamadı.\n")
+
+    print("-" * 60)
+    print(
+        f"  Özet: {total_updated} güncellendi | {len(interviews)} mülakat | "
+        f"{already_synced_count} zaten güncel | {len(unmatched_items)} eşleşmedi"
+    )
     print("=" * 60 + "\n")
 
 
@@ -543,7 +635,7 @@ def run_easy_apply_classifier():
             print("  [UYARI] Geçersiz sayı, tüm ilanlar taranacak.")
 
     eligible_jobs = get_eligible_jobs_for_application(min_score=min_score, max_score=max_score)
-    linkedin_jobs = [j for j in eligible_jobs if is_valid_linkedin_url(j.get("link", ""))]
+    linkedin_jobs = [j for j in eligible_jobs if is_linkedin_job_url(j.get("link", ""))]
     linkedin_jobs.sort(key=lambda x: x.get("score", 0), reverse=True)
     if max_items:
         linkedin_jobs = linkedin_jobs[:max_items]

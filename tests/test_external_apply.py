@@ -330,3 +330,68 @@ def test_lever_async_resume_parser_current_company_cleared(tmp_path):
         assert summary["cv_uploaded"] is True
         assert page.locator('input[name="org"]').input_value() == ""
         browser.close()
+
+
+def test_detect_cover_letter_language():
+    from src.clients.external_apply_client import detect_cover_letter_language
+
+    assert (
+        detect_cover_letter_language(
+            "Yazılım Mühendisi",
+            "Aranan nitelikler: Python ve SQL deneyimi. İş tanımı kapsamında geliştirme yapılacaktır.",
+        )
+        == "tr"
+    )
+    assert (
+        detect_cover_letter_language(
+            "Software Engineer",
+            "We are looking for a backend engineer experienced with Python, Docker, and REST APIs.",
+        )
+        == "en"
+    )
+
+
+def test_external_form_uploads_cv_and_cover_letter_pdf_and_reuses_text(tmp_path):
+    client, cv_file = _make_client(tmp_path)
+    cl_pdf = tmp_path / "Alex_Doe_CoverLetter_Acme_Dev.pdf"
+    cl_pdf.write_bytes(b"%PDF-1.4 cover letter")
+
+    cl_calls = []
+    client.generator.generate_cover_letter = lambda *a, **kw: cl_calls.append(1) or "Should not be called"
+
+    html = """
+    <html><body>
+      <form>
+        <div class="section">
+          <label for="resume">Resume / CV *</label>
+          <input id="resume" type="file" name="resume" />
+        </div>
+        <div class="section">
+          <label for="cover_file">Cover Letter (PDF)</label>
+          <input id="cover_file" type="file" name="cover_letter_file" />
+        </div>
+        <div class="section">
+          <label for="cover_text">Cover Letter</label>
+          <textarea id="cover_text" name="cover_letter"></textarea>
+        </div>
+      </form>
+    </body></html>
+    """
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content(html)
+
+        summary = client._fill_external_form(
+            page,
+            cv_file,
+            "generic",
+            {"title": "Dev", "company": "Acme"},
+            cover_letter_pdf=cl_pdf,
+            cover_letter_text="Pre-generated letter content.",
+        )
+        assert summary["cv_uploaded"] is True
+        assert summary["cover_letter_uploaded"] is True
+        assert page.locator("#cover_text").input_value() == "Pre-generated letter content."
+        assert cl_calls == []
+        browser.close()

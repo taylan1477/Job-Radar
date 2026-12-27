@@ -35,6 +35,7 @@ class ApplicationGenerator:
                 pass
         self.api_key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         self.client = None
+        self.last_cover_letter_used_fallback = False
         if GENAI_AVAILABLE and self.api_key:
             try:
                 self.client = genai.Client(api_key=self.api_key)
@@ -61,6 +62,7 @@ class ApplicationGenerator:
     def generate_cover_letter(self, job_title: str, company: str, job_description: str = "", language: str = "tr") -> str:
         """İlana özel kişiselleştirilmiş Cover Letter üretir (prompt injection izolasyonlu)."""
         if not self.client:
+            self.last_cover_letter_used_fallback = True
             return self._fallback_cover_letter(job_title, company, language)
 
         candidate_name = self.profile.get("personal_info", {}).get("full_name", "Applicant")
@@ -96,9 +98,12 @@ class ApplicationGenerator:
                 contents=prompt,
                 config=types.GenerateContentConfig(system_instruction=system_instruction)
             )
+            self.last_cover_letter_used_fallback = False
             return response.text.strip()
         except Exception as e:
-            logger.warning(f"Gemini API cover letter hatası: {e}. Fallback şablon kullanılıyor.")
+            self.last_cover_letter_used_fallback = True
+            short_err = str(e).splitlines()[0][:120] if str(e) else e.__class__.__name__
+            logger.warning(f"Gemini API cover letter hatası: {short_err}. Fallback şablon kullanılıyor.")
             return self._fallback_cover_letter(job_title, company, language)
 
     def generate_email_application(self, job_title: str, company: str, job_description: str = "") -> Dict[str, str]:

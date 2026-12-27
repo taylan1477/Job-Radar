@@ -199,14 +199,22 @@ def test_main_channel_2_external_runs_even_when_easy_apply_quota_full(monkeypatc
             return Path("Taylan_CV.pdf"), "catalog", "test"
 
     class _FakeExternalClient:
-        def __init__(self, cv_path=None):
+        def __init__(self, cv_path=None, cv_engine=None, cover_letter_dir=None):
             pass
 
         def has_valid_session(self):
             return True
 
-        def apply_to_job(self, link, cv_path=None, job_meta=None, dry_run=False, human_in_the_loop=True):
-            ext_calls.append(link)
+        def apply_to_job(
+            self,
+            link,
+            cv_path=None,
+            job_meta=None,
+            dry_run=False,
+            human_in_the_loop=True,
+            prompt_cover_letter_pdf=False,
+        ):
+            ext_calls.append((link, prompt_cover_letter_pdf))
             return {"success": True, "ats": "lever", "external_url": "https://jobs.lever.co/picus/123"}
 
     monkeypatch.setattr(main, "CVEngine", _FakeCVEngine)
@@ -236,7 +244,79 @@ def test_main_channel_2_external_runs_even_when_easy_apply_quota_full(monkeypatc
     monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
 
     main.run_autonomous_applications()
-    capsys.readouterr()
-    assert ext_calls == ["https://www.linkedin.com/jobs/view/999"]
+    out = capsys.readouterr().out
+    assert ext_calls == [("https://www.linkedin.com/jobs/view/999", True)]
     assert status_updates == [(55, "Başvuruldu")]
     assert recorded == []
+    assert "Önerilen CV : Taylan_CV.pdf" in out
+    assert "CV Yolu     :" in out
+
+
+def test_main_channel_2_cleans_temp_cover_letters_on_interrupt(monkeypatch, tmp_path, capsys):
+    temp_dir = tmp_path / "temp_cover_letters"
+    temp_dir.mkdir()
+    stale_pdf = temp_dir / "old_cl.pdf"
+    stale_pdf.write_bytes(b"%PDF-1.4 stale")
+    active_pdf = temp_dir / "active_cl.pdf"
+
+    ext_jobs = [
+        {
+            "row_idx": 77,
+            "title": "Software Engineer",
+            "company": "Acme",
+            "score": 4.0,
+            "link": "https://jobs.lever.co/acme/123",
+            "status": "",
+        },
+    ]
+
+    class _FakeCVEngine:
+        profile = {"cv_preferences": {"mode": "catalog"}}
+
+        def resolve_cv_for_job(self, job):
+            return Path("Taylan_CV.pdf"), "catalog", "Katalog eşleme"
+
+    class _InterruptingExternalClient:
+        def __init__(self, cv_path=None, cv_engine=None, cover_letter_dir=None):
+            pass
+
+        def has_valid_session(self):
+            return True
+
+        def apply_to_job(self, *args, **kwargs):
+            active_pdf.write_bytes(b"%PDF-1.4 active")
+            raise KeyboardInterrupt()
+
+    monkeypatch.setattr(main, "TEMP_COVER_LETTER_DIR", temp_dir)
+    monkeypatch.setattr(main, "CVEngine", _FakeCVEngine)
+    monkeypatch.setattr(main, "ExternalApplyClient", _InterruptingExternalClient)
+    monkeypatch.setattr(
+        main,
+        "get_eligible_jobs_for_application",
+        lambda min_score, max_score, include_easy_apply_yok=False: list(ext_jobs) if include_easy_apply_yok else [],
+    )
+    monkeypatch.setattr(
+        main,
+        "get_daily_easy_apply_status",
+        lambda: {
+            "used": 0,
+            "limit": 35,
+            "remaining": 35,
+            "window_start": datetime(2026, 12, 21, 11, 0, tzinfo=TZ_TR),
+            "next_reset": datetime(2026, 12, 22, 11, 0, tzinfo=TZ_TR),
+            "source": "local",
+            "gmail_count": None,
+            "local_count": 0,
+        },
+    )
+    inputs = iter(["", "2"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
+
+    try:
+        main.run_autonomous_applications()
+    except KeyboardInterrupt:
+        pass
+
+    out = capsys.readouterr().out
+    assert list(temp_dir.glob("*.pdf")) == []
+    assert "TEMİZLİK" in out

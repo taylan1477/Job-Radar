@@ -68,6 +68,10 @@ def _parse_job_cards(page):
             if "?" in link:
                 link = link.split("?")[0]
 
+            # İK/kişi profillerini (/in/) ve iş ilanı olmayan kartları ele
+            if "/jobs/view/" not in link.lower():
+                continue
+
             if link in seen:
                 continue
             seen.add(link)

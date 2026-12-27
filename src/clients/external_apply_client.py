@@ -15,7 +15,8 @@ from src.clients.easy_apply_client import (
     prompt_with_timeout,
 )
 from src.core.application_generator import ApplicationGenerator
-from src.utils.config import CONFIRM_TIMEOUT_SECONDS, CV_PATH
+from src.core.cv_engine import CVEngine
+from src.utils.config import CONFIRM_TIMEOUT_SECONDS, CV_PATH, TEMP_COVER_LETTER_DIR
 from src.utils.text_norm import normalize_tr
 
 logger = logging.getLogger(__name__)
@@ -79,12 +80,16 @@ _CAPTCHA_SELECTORS = (
 
 _EXPIRED_PHRASES = (
     "no longer accepting applications",
+    "not accepting applications",
     "job has expired",
     "position has been filled",
     "this job is no longer available",
     "this position is closed",
     "bu ilan artık yayında değil",
     "artık başvuru kabul etmiyor",
+    "şu an başvuru kabul etmiyor",
+    "başvuru kabul etmiyor",
+    "başvuru kabul edilmiyor",
     "ilan süresi doldu",
 )
 
@@ -110,6 +115,21 @@ _SUBMITTED_PHRASES = (
 )
 
 
+def detect_cover_letter_language(job_title: str, job_description: str = "", page_text: str = "") -> str:
+    """İlan başlığı ve açıklamasına göre Cover Letter dilini ('tr' / 'en') belirler."""
+    raw = f"{job_title or ''} {(job_description or '')[:800]} {(page_text or '')[:400]}"
+    norm = normalize_tr(raw)
+    tr_keywords = (
+        "iş tanımı", "is tanimi", "aranan nitelikler", "başvuru", "basvuru",
+        "deneyim", "şirket", "sirket", "ön yazı", "on yazi", "sorumluluklar",
+        "pozisyon", "görev", "gorev", "aday", "çalışma", "calisma",
+    )
+    if any(kw in norm for kw in tr_keywords):
+        return "tr"
+    tr_chars = sum(1 for ch in raw if ch in "çğıöşüÇĞİÖŞÜ")
+    return "tr" if tr_chars >= 4 else "en"
+
+
 class ExternalApplyClient:
     """
     Harici ATS (Lever, Greenhouse, Ashby, Workable vb.) ve genel web başvuru formlarını
@@ -121,9 +141,13 @@ class ExternalApplyClient:
         self,
         cv_path: Path = CV_PATH,
         generator: Optional[ApplicationGenerator] = None,
+        cv_engine: Optional[CVEngine] = None,
+        cover_letter_dir: Path = TEMP_COVER_LETTER_DIR,
     ):
         self.cv_path = Path(cv_path)
         self.generator = generator or ApplicationGenerator()
+        self.cv_engine = cv_engine
+        self.cover_letter_dir = Path(cover_letter_dir)
         self._li_helper = LinkedInEasyApplyClient(
             cv_path=self.cv_path,
             app_generator=self.generator,
@@ -582,27 +606,35 @@ class ExternalApplyClient:
         ats: str,
         job_meta: Optional[Dict[str, Any]] = None,
         job_description: str = "",
+        cover_letter_pdf: Optional[Path] = None,
+        cover_letter_text: str = "",
     ) -> Dict[str, Any]:
         cand = self._candidate_fields()
         cv_uploaded = False
+        cover_letter_uploaded = False
         filled_count = 0
         missing_required: List[str] = []
 
-        # 1) Önce CV yükle (Lever/Ashby gibi ATS'lerin oto-parser'ı sonraki alanlarımızı ezmesin)
-        if cv_path.exists():
-            file_inputs = page.locator('input[type="file"]')
-            for i in range(file_inputs.count()):
-                f_el = file_inputs.nth(i)
-                ctx = self._extract_field_context(page, f_el)
-                meta = normalize_tr(f"{ctx['name']} {ctx['id']} {ctx['label']} {ctx['aria_label']}")
-                # Sadece ön yazı (cover letter) isteyen file input'u atla
-                if ("cover" in meta or "on yazi" in meta) and "resume" not in meta and "cv" not in meta:
-                    continue
+        # 1) Önce CV (ve varsa Cover Letter PDF) yükle (oto-parser sonraki alanlarımızı ezmesin)
+        file_inputs = page.locator('input[type="file"]')
+        for i in range(file_inputs.count()):
+            f_el = file_inputs.nth(i)
+            ctx = self._extract_field_context(page, f_el)
+            meta = normalize_tr(f"{ctx['name']} {ctx['id']} {ctx['label']} {ctx['aria_label']}")
+            is_cover_only = ("cover" in meta or "on yazi" in meta) and "resume" not in meta and "cv" not in meta
+            if is_cover_only:
+                if not cover_letter_uploaded and cover_letter_pdf and Path(cover_letter_pdf).exists():
+                    try:
+                        f_el.set_input_files(str(Path(cover_letter_pdf).resolve()))
+                        cover_letter_uploaded = True
+                    except Exception as e:
+                        logger.debug(f"Cover Letter PDF yüklenemedi: {e}")
+                continue
+            if not cv_uploaded and cv_path.exists():
                 try:
                     f_el.set_input_files(str(cv_path.resolve()))
                     cv_uploaded = True
                     self._wait_for_resume_parse(page)
-                    break
                 except Exception as e:
                     logger.debug(f"CV dosyası yüklenemedi: {e}")
 
@@ -651,20 +683,22 @@ class ExternalApplyClient:
                         "on yazi", "why do you", "neden biz", "motivation", "about yourself",
                     ))
                     if (ctx["required"] or wants_cover) and not cur_val:
-                        title = str((job_meta or {}).get("title") or "")
-                        company = str((job_meta or {}).get("company") or "")
-                        lang_sample = normalize_tr(f"{label_text} {job_description[:400]}")
-                        lang = "tr" if any(k in lang_sample for k in ("neden", "on yazi", "kendiniz", "is tanimi", "aranan nitelikler", "basvuru")) else "en"
-                        if self.generator.client is not None:
-                            print("  [AI] Gemini ile Cover Letter üretiliyor...")
+                        if cover_letter_text:
+                            letter = cover_letter_text
                         else:
-                            print("  [BİLGİ] Gemini istemcisi aktif değil; şablon Cover Letter kullanılıyor.")
-                        letter = self.generator.generate_cover_letter(
-                            title,
-                            company,
-                            job_description=job_description,
-                            language=lang,
-                        )
+                            title = str((job_meta or {}).get("title") or "")
+                            company = str((job_meta or {}).get("company") or "")
+                            lang = detect_cover_letter_language(title, job_description, label_text)
+                            if self.generator.client is not None:
+                                print("  [AI] Gemini ile Cover Letter üretiliyor...")
+                            else:
+                                print("  [BİLGİ] Gemini istemcisi aktif değil; şablon Cover Letter kullanılıyor.")
+                            letter = self.generator.generate_cover_letter(
+                                title,
+                                company,
+                                job_description=job_description,
+                                language=lang,
+                            )
                         if letter:
                             el.fill(letter, timeout=3000)
                             filled_count += 1
@@ -810,6 +844,7 @@ class ExternalApplyClient:
 
         return {
             "cv_uploaded": cv_uploaded,
+            "cover_letter_uploaded": cover_letter_uploaded,
             "filled_count": filled_count,
             "missing_required": missing_required,
         }
@@ -852,10 +887,21 @@ class ExternalApplyClient:
             pass
         return False
 
-    def _pause_for_manual_completion(self, reason: str, ats: str, external_url: str) -> Dict[str, Any]:
+    def _pause_for_manual_completion(
+        self,
+        reason: str,
+        ats: str,
+        external_url: str,
+        cv_path: Optional[Path] = None,
+        cover_letter_pdf: Optional[Path] = None,
+    ) -> Dict[str, Any]:
         print("\n" + "!" * 52)
         print(f"  [MANUEL MÜDAHALE] {reason}")
         print(f"  Platform: {ats} | Tarayıcı açık bırakıldı.")
+        if cv_path is not None:
+            print(f"  Önerilen CV : {Path(cv_path).name} ({Path(cv_path).resolve()})")
+        if cover_letter_pdf is not None:
+            print(f"  Cover Letter: {Path(cover_letter_pdf).resolve()}")
         ans = input("  Başvuruyu tamamladıysanız ENTER'a basın (atlamak için 'H' yazın): ").strip().lower()
         if ans in ("h", "hayır", "hayir", "n", "no"):
             return {"success": False, "skipped": True, "ats": ats, "external_url": external_url, "reason": reason}
@@ -868,6 +914,7 @@ class ExternalApplyClient:
         job_meta: Optional[Dict[str, Any]] = None,
         dry_run: bool = False,
         human_in_the_loop: bool = True,
+        prompt_cover_letter_pdf: bool = False,
     ) -> Dict[str, Any]:
         if not is_valid_http_url(job_url):
             return {"success": False, "reason": "Geçersiz harici başvuru URL'si."}
@@ -911,10 +958,43 @@ class ExternalApplyClient:
                 blocker = self._detect_blockers(target_page)
                 if blocker["expired"]:
                     return {"success": False, "is_expired": True, "ats": ats, "external_url": ext_url, "reason": blocker["reason"]}
+
+                cover_letter_pdf: Optional[Path] = None
+                cover_letter_text = ""
+                if prompt_cover_letter_pdf and not dry_run:
+                    ans_cl = input("  Bu ilan için Cover Letter PDF üretilsin mi? (E/H) [varsayılan H]: ").strip().lower()
+                    if ans_cl in ("e", "evet", "y", "yes"):
+                        title = str((job_meta or {}).get("title") or "")
+                        company = str((job_meta or {}).get("company") or "")
+                        lang = detect_cover_letter_language(title, job_desc)
+                        if self.generator.client is not None:
+                            print(f"  [AI] Gemini ile Cover Letter üretiliyor ({lang.upper()})...")
+                        cover_letter_text = self.generator.generate_cover_letter(
+                            title,
+                            company,
+                            job_description=job_desc,
+                            language=lang,
+                        )
+                        if getattr(self.generator, "last_cover_letter_used_fallback", False):
+                            print("  [UYARI] Gemini hız sınırı/hatası nedeniyle yedek şablondan Cover Letter üretildi.")
+                        engine = self.cv_engine or CVEngine()
+                        cover_letter_pdf = engine.generate_cover_letter_pdf(
+                            body_text=cover_letter_text,
+                            job_title=title,
+                            company=company,
+                            output_dir=self.cover_letter_dir,
+                            language=lang,
+                            clear_existing=True,
+                            playwright_instance=p,
+                        )
+                        print(f"  ✓ Cover Letter PDF hazır: {cover_letter_pdf.resolve()}")
+
                 if blocker["captcha"] or blocker["login_wall"]:
                     if dry_run:
                         return {"success": False, "ats": ats, "external_url": ext_url, "reason": blocker["reason"]}
-                    return self._pause_for_manual_completion(blocker["reason"], ats, ext_url)
+                    return self._pause_for_manual_completion(
+                        blocker["reason"], ats, ext_url, cv_path=active_cv, cover_letter_pdf=cover_letter_pdf
+                    )
 
                 fill_summary = self._fill_external_form(
                     target_page,
@@ -922,6 +1002,8 @@ class ExternalApplyClient:
                     ats,
                     job_meta=job_meta,
                     job_description=job_desc,
+                    cover_letter_pdf=cover_letter_pdf,
+                    cover_letter_text=cover_letter_text,
                 )
                 submit_btn = self._find_submit_button(target_page)
                 blocker_after = self._detect_blockers(target_page)
@@ -936,14 +1018,29 @@ class ExternalApplyClient:
                     }
 
                 if blocker_after["captcha"] or blocker_after["login_wall"]:
-                    return self._pause_for_manual_completion(blocker_after["reason"], ats, ext_url)
+                    return self._pause_for_manual_completion(
+                        blocker_after["reason"], ats, ext_url, cv_path=active_cv, cover_letter_pdf=cover_letter_pdf
+                    )
                 if submit_btn is None:
-                    return self._pause_for_manual_completion("Gönder (Submit) butonu otomatik bulunamadı.", ats, ext_url)
+                    return self._pause_for_manual_completion(
+                        "Gönder (Submit) butonu otomatik bulunamadı.",
+                        ats,
+                        ext_url,
+                        cv_path=active_cv,
+                        cover_letter_pdf=cover_letter_pdf,
+                    )
                 if fill_summary["filled_count"] == 0 and not fill_summary["cv_uploaded"]:
-                    return self._pause_for_manual_completion("Sayfada doldurulabilir form alanı bulunamadı.", ats, ext_url)
+                    return self._pause_for_manual_completion(
+                        "Sayfada doldurulabilir form alanı bulunamadı.",
+                        ats,
+                        ext_url,
+                        cv_path=active_cv,
+                        cover_letter_pdf=cover_letter_pdf,
+                    )
 
                 cv_flag = "CV yüklendi" if fill_summary["cv_uploaded"] else "CV yüklenmedi"
-                print(f"  Doldurulan: {fill_summary['filled_count']} alan | {cv_flag}")
+                cl_flag = " | Cover Letter yüklendi" if fill_summary.get("cover_letter_uploaded") else ""
+                print(f"  Doldurulan: {fill_summary['filled_count']} alan | {cv_flag}{cl_flag}")
 
                 if human_in_the_loop:
                     confirm = prompt_with_timeout(
@@ -964,7 +1061,9 @@ class ExternalApplyClient:
 
                 post_blocker = self._detect_blockers(target_page)
                 reason = post_blocker["reason"] if post_blocker["reason"] else "Gönderim onayı doğrulanamadı (eksik/hatalı alan veya doğrulama olabilir)."
-                return self._pause_for_manual_completion(reason, ats, target_page.url or ext_url)
+                return self._pause_for_manual_completion(
+                    reason, ats, target_page.url or ext_url, cv_path=active_cv, cover_letter_pdf=cover_letter_pdf
+                )
         except Exception as e:
             logger.error(f"Harici başvuru hatası: {e}")
             return {"success": False, "reason": f"Harici başvuru hatası: {e}"}

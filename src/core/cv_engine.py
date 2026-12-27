@@ -2,6 +2,7 @@ import html
 import os
 import re
 import logging
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -9,6 +10,7 @@ from urllib.parse import urlparse
 import yaml
 from playwright.sync_api import sync_playwright
 
+from src.utils.config import TEMP_COVER_LETTER_DIR
 from src.utils.text_norm import normalize_tr
 
 logger = logging.getLogger(__name__)
@@ -19,6 +21,23 @@ CATALOG_PDF_DIR = PROJECT_ROOT / "cv_suite" / "Humanized_CV" / "pdf"
 GENERATED_PDF_DIR = PROJECT_ROOT / "cv_suite" / "generated"
 DEFAULT_PROFILE_PATH = PROJECT_ROOT / "cv_profile.yaml"
 EXAMPLE_PROFILE_PATH = PROJECT_ROOT / "cv_profile.example.yaml"
+
+
+def clear_temp_cover_letters(output_dir: Path = TEMP_COVER_LETTER_DIR) -> int:
+    """Geçici Cover Letter klasöründeki yalnızca .pdf dosyalarını güvenle siler."""
+    target = Path(output_dir)
+    if not target.exists() or not target.is_dir():
+        return 0
+    removed = 0
+    for pdf_file in target.glob("*.pdf"):
+        if not pdf_file.is_file():
+            continue
+        try:
+            pdf_file.unlink()
+            removed += 1
+        except OSError as e:
+            logger.warning(f"Geçici Cover Letter silinemedi ({pdf_file.name}): {e}")
+    return removed
 
 # Windows reserved filenames
 _WINDOWS_RESERVED_NAMES = {
@@ -724,14 +743,183 @@ class CVEngine:
 </html>
 """
 
-    def _compile_html_to_pdf(self, html_content: str, output_path: Path):
+    def _render_cover_letter_html(
+        self,
+        body_text: str,
+        job_title: str,
+        company: str,
+        language: str = "en",
+    ) -> str:
+        """CV tasarımıyla uyumlu, XSS kaçışlı kurumsal tek sayfa A4 Cover Letter HTML üretir."""
+        pinfo = self.profile.get("personal_info", {}) or {}
+        full_name = html.escape(str(pinfo.get("full_name") or "Applicant").strip())
+        city = str(pinfo.get("city") or "").strip()
+        country = str(pinfo.get("country") or "").strip()
+        location = ", ".join(x for x in (city, country) if x)
+        email = str(pinfo.get("email") or "").strip()
+        phone = str(pinfo.get("phone") or "").strip()
+        linkedin = _safe_href(str(pinfo.get("linkedin") or "").strip())
+        github = _safe_href(str(pinfo.get("github") or "").strip())
+
+        contact_parts: List[str] = []
+        if location:
+            contact_parts.append(html.escape(location))
+        if phone:
+            contact_parts.append(html.escape(phone))
+        if email:
+            contact_parts.append(html.escape(email))
+        if linkedin:
+            contact_parts.append(f'<a href="{html.escape(linkedin, quote=True)}">LinkedIn</a>')
+        if github:
+            contact_parts.append(f'<a href="{html.escape(github, quote=True)}">GitHub</a>')
+        contact_bar_html = " &nbsp;|&nbsp; ".join(contact_parts)
+
+        today_str = datetime.now().strftime("%d.%m.%Y" if language == "tr" else "%B %d, %Y")
+        safe_title = html.escape(str(job_title or "").strip())
+        safe_company = html.escape(str(company or "").strip())
+        re_label = "Başvuru:" if language == "tr" else "Re:"
+        subject_line = f"{re_label} {safe_title}" + (f" — {safe_company}" if safe_company else "")
+
+        raw_body = (body_text or "").strip()
+        blocks = [b.strip() for b in re.split(r"\n\s*\n", raw_body) if b.strip()]
+        if len(blocks) <= 1 and "\n" in raw_body:
+            blocks = [ln.strip() for ln in raw_body.splitlines() if ln.strip()]
+
+        paragraphs_html = "\n".join(
+            f"<p>{html.escape(blk).replace(chr(10), '<br/>')}</p>" for blk in blocks
+        )
+
+        # Metinde zaten imza/isim yoksa kapanış imzası ekle
+        raw_name = str(pinfo.get("full_name") or "").strip()
+        tail_norm = normalize_tr(blocks[-1]) if blocks else ""
+        has_signoff = bool(raw_name and normalize_tr(raw_name) in tail_norm)
+        signoff_html = ""
+        if not has_signoff and raw_name:
+            closing = "Saygılarımla," if language == "tr" else "Sincerely,"
+            signoff_html = f'<div class="signoff"><p>{closing}</p><p class="sig-name">{full_name}</p></div>'
+
+        return f"""<!DOCTYPE html>
+<html lang="{html.escape(language)}">
+<head>
+<meta charset="utf-8" />
+<style>
+  @page {{ size: A4; margin: 18mm 20mm; }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    color: #1f2937;
+    font-size: 10.5pt;
+    line-height: 1.55;
+    margin: 0;
+  }}
+  header {{
+    border-bottom: 2px solid #1e3a5f;
+    padding-bottom: 10px;
+    margin-bottom: 22px;
+  }}
+  h1 {{
+    margin: 0 0 4px 0;
+    font-size: 20pt;
+    color: #111827;
+    letter-spacing: -0.02em;
+  }}
+  .contact-bar {{
+    font-size: 9pt;
+    color: #4b5563;
+  }}
+  .contact-bar a {{
+    color: #1e3a5f;
+    text-decoration: none;
+  }}
+  .meta {{
+    margin-bottom: 18px;
+    font-size: 9.8pt;
+    color: #374151;
+  }}
+  .meta .date {{
+    margin-bottom: 6px;
+    color: #6b7280;
+  }}
+  .meta .subject {{
+    font-weight: 600;
+    color: #111827;
+  }}
+  p {{
+    margin: 0 0 12px 0;
+    text-align: left;
+  }}
+  .signoff {{
+    margin-top: 22px;
+  }}
+  .sig-name {{
+    font-weight: 600;
+    color: #111827;
+    margin-top: 6px;
+  }}
+</style>
+</head>
+<body>
+<header>
+  <h1>{full_name}</h1>
+  <div class="contact-bar">{contact_bar_html}</div>
+</header>
+<div class="meta">
+  <div class="date">{html.escape(today_str)}</div>
+  <div class="subject">{subject_line}</div>
+</div>
+<main>
+  {paragraphs_html}
+  {signoff_html}
+</main>
+</body>
+</html>
+"""
+
+    def generate_cover_letter_pdf(
+        self,
+        body_text: str,
+        job_title: str,
+        company: str,
+        output_dir: Path = TEMP_COVER_LETTER_DIR,
+        language: str = "en",
+        clear_existing: bool = True,
+        playwright_instance=None,
+    ) -> Path:
+        """Cover Letter metnini ağ izolasyonlu A4 PDF olarak geçici klasöre derler."""
+        resolved_dir = Path(output_dir).resolve()
+        resolved_dir.mkdir(parents=True, exist_ok=True)
+        if clear_existing:
+            clear_temp_cover_letters(resolved_dir)
+
+        prefix = self._candidate_prefix()
+        safe_company = _sanitize_filename_segment(company, "Company", max_len=25)
+        safe_role = _sanitize_filename_segment(job_title, "Role", max_len=30)
+        filename = f"{prefix}_CoverLetter_{safe_company}_{safe_role}.pdf"
+        output_path = (resolved_dir / filename).resolve()
+        if not output_path.is_relative_to(resolved_dir):
+            raise ValueError(f"Güvenlik: Geçersiz Cover Letter dosya yolu: {filename}")
+
+        html_content = self._render_cover_letter_html(
+            body_text=body_text,
+            job_title=job_title,
+            company=company,
+            language=language,
+        )
+        self._compile_html_to_pdf(
+            html_content,
+            output_path,
+            playwright_instance=playwright_instance,
+        )
+        return output_path
+
+    def _compile_html_to_pdf(self, html_content: str, output_path: Path, playwright_instance=None):
         """Playwright Headless Chromium ile HTML'i ağ izolasyonlu olarak A4 PDF'e derler."""
         launch_args = ["--disable-gpu", "--disable-dev-shm-usage"]
         if os.getenv("PLAYWRIGHT_NO_SANDBOX") == "1":
             launch_args.append("--no-sandbox")
 
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True, args=launch_args)
+        def _render_with_pw(pw_obj):
+            browser = pw_obj.chromium.launch(headless=True, args=launch_args)
             try:
                 page = browser.new_page()
                 # PDF derleme sırasında harici SSRF/ağ isteklerini tamamen engelle
@@ -746,3 +934,10 @@ class CVEngine:
                 logger.info(f"JIT PDF başarıyla derlendi: {output_path}")
             finally:
                 browser.close()
+
+        if playwright_instance is not None:
+            _render_with_pw(playwright_instance)
+            return
+
+        with sync_playwright() as p:
+            _render_with_pw(p)

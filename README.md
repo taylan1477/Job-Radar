@@ -3,7 +3,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Playwright](https://img.shields.io/badge/Playwright-Automation-45ba4b?logo=playwright&logoColor=white)](https://playwright.dev/)
 [![Gemini AI](https://img.shields.io/badge/Gemini%20AI-3.5%20Flash--Lite-8E75C2?logo=google&logoColor=white)](https://ai.google.dev/)
-[![Tests](https://img.shields.io/badge/Tests-89%20Passed-success)](tests/)
+[![Tests](https://img.shields.io/badge/Tests-99%20Passed-success)](tests/)
 [![Status](https://img.shields.io/badge/Status-Active-brightgreen)](https://github.com/taylan1477/Job-Radar)
 [![License](https://img.shields.io/badge/License-MIT-yellow)](LICENSE)
 [![Clean Code](https://img.shields.io/badge/Clean%20Code-SOLID%20Standards-blueviolet)](src/core/scoring_service.py)
@@ -44,11 +44,11 @@
   - **LinkedIn Easy Apply Botu:** Oturumu korunan Chromium ile kayıtlı CV kartı seçimi, React kontrollü radio/checkbox gerçek `click` + otomatik `resync` doğrulaması, adım adım ilerleme ve çözülemeyen durumlarda tarayıcıyı açık bırakan manuel müdahale duraklatması.
   - **Günlük 35 Easy Apply Kota Koruması (11:00 Sıfırlama):** Gmail IMAP onay mailleri ile yerel atomik geçmiş (`easy_apply_history.json`) birleştirilerek günlük kullanım izlenir; 35/35'e ulaşıldığında uyarı verilir ve **36. Easy Apply denenmeden** durdurulur.
   - **Easy Apply Ön Sınıflandırıcı (Menü 10):** Başvuru yapmadan tablodaki ilanları tek oturumda tarayarak `Easy Apply Yok`, `Süre Bitti` ve zaten başvurulmuş (`Başvuruldu`) ilanları önceden işaretler.
-  - **Harici ATS Başvuru Motoru (`ExternalApplyClient`):** LinkedIn'deki `Easy Apply Yok` ve harici URL ilanlarını Lever, Greenhouse, Ashby, Workable ve Breezy gibi platformlarda doldurur (çok adımlı yönlendirmede *"Apply To Position"* ile LinkedIn OAuth'u atlama, asenkron CV parser sonrası `Current company` temizliği, ilan açıklamasıyla Gemini Cover Letter üretimi). CAPTCHA/hCaptcha ve üyelik duvarlarında asla bypass denemez; `[MANUEL MÜDAHALE]` ile tarayıcıyı açık bırakır. Günlük **35 Easy Apply limitinden bağımsız** çalışır.
+  - **Harici ATS Başvuru Motoru (`ExternalApplyClient`):** LinkedIn'deki `Easy Apply Yok` ve harici URL ilanlarını Lever, Greenhouse, Ashby, Workable ve Breezy gibi platformlarda doldurur (çok adımlı yönlendirmede *"Apply To Position"* ile LinkedIn OAuth'u atlama, asenkron CV parser sonrası `Current company` temizliği). Her ilan başında ve manuel müdahale ekranında **önerilen CV adı, tam dosya yolu ve gerekçesi** loglanır; ilan açıklaması okunduktan sonra isteğe bağlı (`E/H`) olarak `cv_suite/temp_cover_letters/` altında **tek aktif geçici Cover Letter A4 PDF** (otomatik TR/EN, formda dosya yükleme alanı varsa otomatik yükleme, `<textarea>` metnini yeniden kullanma ve oturum / `Ctrl+C` sonunda otomatik temizlik) üretilir. CAPTCHA/hCaptcha ve üyelik duvarlarında asla bypass denemez; `[MANUEL MÜDAHALE]` ile tarayıcıyı açık bırakır. Günlük **35 Easy Apply limitinden bağımsız** çalışır.
   - **Human-in-the-Loop:** Oturum başına maks `15` başarılı başvuru kotası (`Easy Apply Yok` ve zaten başvurulmuş ilanlar kotadan düşülmez) ve 5 saniye otomatik onaylı **`E | H | B`** (Evet / Hayır / Bekle) son kontrol mekanizması.
 - **Geri Dönüş & Sonuç Takibi (Feedback Loop):**
   - Gmail IMAP (`limit=500`, başlık ön filtreli `BODY.PEEK[]` ile okunmamış durumunu bozmadan) üzerinden gelen kutusunu tarama ve günlük LinkedIn başvuru onaylarını sayma.
-  - Gelen şirket e-postalarını Regex + **`gemini-3.5-flash-lite`** LLM ile sınıflandırma (`Mülakat`, `Reddedildi`, `Başvuruldu`), Türkçe `İ/I` ASCII-katlamalı şirket + başlık eşleştirmesiyle yalnızca aktif/başvurulmuş Sheets satırlarını otomatik senkronize etme.
+  - Gelen şirket e-postalarını Regex (`application_rejected` fast-path dahil) + **`gemini-3.5-flash-lite`** LLM (`429` hız sınırı korumalı) ile sınıflandırma; `Mülakat` sonuçlarını Sheets'te **`Favori`** olarak işaretleme, Türkçe `İ/I` ASCII-katlamalı + çekirdek şirket kelimesi eşleştirmesi (`Astor Enerji` ↔ `ASTOR A.Ş.`) ve sade gruplanmış özet raporu.
 
 ---
 
@@ -108,7 +108,7 @@ job-radar/
 │       ├── quota.py                # Günlük 35 Easy Apply kotası (11:00 sıfırlama + yerel kayıt)
 │       ├── text_norm.py            # Türkçe karakter (İ/ı, Ş/ş) normalizasyonu
 │       └── showcase.py             # Mimari ve SOLID prensipleri sunum aracı
-├── tests/                          # 89 Adet Pytest Birim Testi
+├── tests/                          # 99 Adet Pytest Birim Testi
 ├── cv_suite/                       # Katalog ve Üretilen Sıcak PDF CV'ler
 ├── cv_profile.example.yaml         # Örnek aday profili şablonu
 ├── cv_profile.yaml                 # Aday yetkinlik, dil, maaş profili (Gitignore korumalı)
@@ -165,8 +165,9 @@ JSEARCH_API_KEY=your_jsearch_api_key
 GMAIL_USER=your_email@gmail.com
 GMAIL_APP_PASSWORD=your_gmail_app_password
 
-# CV Dosya Yolu
+# CV Dosya Yolu ve Geçici Cover Letter Klasörü
 CV_PATH=cv.pdf
+TEMP_COVER_LETTER_DIR=cv_suite/temp_cover_letters
 
 # Başvuru Skor, Kota ve Onay Ayarları
 MIN_APPLICATION_SCORE=3.3
@@ -258,19 +259,19 @@ python -m pytest tests/
 ```
 
 ```text
-tests/test_cv_engine.py ...........                                      [ 12%]
-tests/test_easy_apply.py ..........................                      [ 41%]
-tests/test_email_classifier.py .......                                   [ 49%]
-tests/test_email_client.py ...                                           [ 52%]
-tests/test_external_apply.py ......                                      [ 59%]
-tests/test_lang.py .                                                     [ 60%]
-tests/test_quota.py ......                                               [ 67%]
-tests/test_scorer.py ..                                                  [ 69%]
-tests/test_scoring_service.py .........                                  [ 79%]
-tests/test_security.py .......                                           [ 87%]
+tests/test_cv_engine.py ............                                     [ 12%]
+tests/test_easy_apply.py .............................                   [ 41%]
+tests/test_email_classifier.py ..........                                [ 51%]
+tests/test_email_client.py ...                                           [ 54%]
+tests/test_external_apply.py ........                                    [ 62%]
+tests/test_lang.py .                                                     [ 63%]
+tests/test_quota.py .......                                              [ 70%]
+tests/test_scorer.py ..                                                  [ 72%]
+tests/test_scoring_service.py .........                                  [ 81%]
+tests/test_security.py .......                                           [ 88%]
 tests/test_sheets_client.py ...........                                  [100%]
 
-======================== 89 passed in 61.08s (0:01:01) ========================
+======================== 99 passed in 152.35s (0:02:32) ========================
 ```
 
 ---
@@ -313,6 +314,10 @@ tests/test_sheets_client.py ...........                                  [100%]
   - Kanal seçimi `1. Sadece LinkedIn Easy Apply` ve `2. Sadece Harici Başvurular` (35/gün limitinden bağımsız) olarak sadeleştirildi.
   - `gemini-2.5-flash` → merkezi `GEMINI_MODEL=gemini-3.5-flash-lite` geçişi; Gmail Sync (`limit=500`, başlık ön filtresi, `BODY.PEEK[]`, Türkçe `İ/I` şirket + başlık eşleştirme ve filtrelenmiş `get_applied_jobs()`).
   - Akademik/savunma sanayii (ÖSYM, GPA, TÜBİTAK, ALES, mezuniyet sonrası deneyim), sürücü belgesi, bağlı şirket onayı ve `"Turkish Liras"` maaş öncelik kuralları + radio-group `legend` etiketi düzeltmesi.
+- [x] **v1.2 — Kanal 2 Geçici Cover Letter PDF, Sade Gmail Sync & LinkedIn SDUI Sertleştirmesi**
+  - Kanal 2 için önerilen CV adı + tam yol + gerekçe loglaması; isteğe bağlı (`E/H`) tek aktif geçici **Cover Letter A4 PDF** (`cv_suite/temp_cover_letters/`, otomatik TR/EN, dosya yükleme + `<textarea>` yeniden kullanımı, oturum/`Ctrl+C` sonunda otomatik temizlik).
+  - Sade gruplanmış Gmail Sync raporu, `application_rejected` regex fast-path, `429` devre kesici, `assessment` yanlış pozitif düzeltmesi, `Mülakat → Favori` eşlemesi ve çekirdek şirket kelimesi eşleştirmesi (`Astor Enerji` ↔ `ASTOR A.Ş.`).
+  - `Şu an başvuru kabul etmiyor` süre bitimi tespiti, `is_linkedin_job_url()` ile `/in/` kişi profili filtresi (scraper + runner) ve LinkedIn SDUI `.or_()` seçici + aynı-ilan-ID `href` düzeltmesi.
 
 ---
 

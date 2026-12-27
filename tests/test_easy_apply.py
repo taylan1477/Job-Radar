@@ -744,3 +744,93 @@ def test_turkish_academic_and_defense_screening_questions():
     assert gen.answer_form_question(driver_q, options=["Evet", "Hayır"]) == "Evet"
     assert gen.answer_form_question(driver_q, options=["Yes", "No"]) == "Yes"
 
+
+def test_inspect_job_page_detects_su_an_basvuru_kabul_etmiyor_as_expired(tmp_path):
+    dummy_pdf = tmp_path / "cv.pdf"
+    dummy_pdf.write_bytes(b"%PDF-1.4 dummy")
+    client = LinkedInEasyApplyClient(session_file=tmp_path / "state.json", cv_path=dummy_pdf)
+    html = """
+    <html><body>
+      <div>
+        <h1>Data Engineer</h1>
+        <p>Verinin Mutfağı</p>
+        <span>Şu an başvuru kabul etmiyor</span>
+      </div>
+    </body></html>
+    """
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            page.set_content(html)
+            res = client._inspect_job_page(page)
+            assert res["status"] == "expired"
+        finally:
+            browser.close()
+
+
+def test_inspect_job_page_waits_for_async_kolay_basvuru_button(tmp_path):
+    dummy_pdf = tmp_path / "cv.pdf"
+    dummy_pdf.write_bytes(b"%PDF-1.4 dummy")
+    client = LinkedInEasyApplyClient(session_file=tmp_path / "state.json", cv_path=dummy_pdf)
+    html = """
+    <html><body>
+      <div id="root">Loading...</div>
+      <script>
+        setTimeout(() => {
+          document.getElementById('root').innerHTML =
+            '<a href="https://www.linkedin.com/" aria-label="Bu işe kolay başvuru yapın">Kolay Başvuru</a>';
+        }, 900);
+      </script>
+    </body></html>
+    """
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            page.set_content(html)
+            res = client._inspect_job_page(page)
+            assert res["status"] == "easy_apply"
+        finally:
+            browser.close()
+
+
+def test_inspect_job_page_accepts_same_job_href_and_rejects_similar_job_href(tmp_path):
+    dummy_pdf = tmp_path / "cv.pdf"
+    dummy_pdf.write_bytes(b"%PDF-1.4 dummy")
+    client = LinkedInEasyApplyClient(session_file=tmp_path / "state.json", cv_path=dummy_pdf)
+    job_url = "https://www.linkedin.com/jobs/view/engineering-manager-at-ap-cb-4502355345/"
+
+    html_both = f"""
+    <html><body>
+      <div>
+        <a href="https://www.linkedin.com/jobs/view/9999999999/">Kolay Başvuru</a>
+        <a href="{job_url}" aria-label="Bu işe kolay başvuru yapın">Kolay Başvuru</a>
+      </div>
+    </body></html>
+    """
+    html_only_similar = """
+    <html><body>
+      <div>
+        <a href="https://www.linkedin.com/jobs/view/9999999999/">Kolay Başvuru</a>
+      </div>
+    </body></html>
+    """
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            page.route(job_url, lambda route: route.fulfill(status=200, content_type="text/html", body=html_both))
+            page.goto(job_url)
+            res = client._inspect_job_page(page)
+            assert res["status"] == "easy_apply"
+            assert "4502355345" in (res["button"].get_attribute("href") or "")
+
+            page.unroute(job_url)
+            page.route(job_url, lambda route: route.fulfill(status=200, content_type="text/html", body=html_only_similar))
+            page.goto(job_url)
+            res_sim = client._inspect_job_page(page)
+            assert res_sim["status"] != "easy_apply"
+        finally:
+            browser.close()
+

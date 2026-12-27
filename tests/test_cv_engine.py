@@ -208,3 +208,49 @@ def test_sanitize_filename_turkish_transliteration():
     assert _sanitize_filename_segment("Taylan_Özdemir", "Candidate") == "Taylan_Ozdemir"
     assert _sanitize_filename_segment("İstanbul_Şirket_A.Ş.", "Company") == "Istanbul_Sirket_A_S"
     assert _sanitize_filename_segment("ğüşıöç_ĞÜŞİÖÇ", "Fallback") == "gusioc_GUSIOC"
+
+
+def test_generate_cover_letter_pdf_single_active_file_xss_and_cleanup(tmp_path):
+    from src.core.cv_engine import clear_temp_cover_letters
+
+    engine = CVEngine(catalog_dir=tmp_path, output_dir=tmp_path, profile_path=Path("cv_profile.example.yaml"))
+    temp_dir = tmp_path / "temp_cover_letters"
+
+    rendered = engine._render_cover_letter_html(
+        body_text="Hello team.\n\n<script>alert(1)</script> excited to apply.",
+        job_title="Engineer <img src=x onerror=alert(1)>",
+        company="Acme Corp",
+        language="en",
+    )
+    assert "<script>" not in rendered
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in rendered
+    assert "<img src=x" not in rendered
+
+    pdf1 = engine.generate_cover_letter_pdf(
+        body_text="First letter body.",
+        job_title="Role One",
+        company="Company One",
+        output_dir=temp_dir,
+        language="en",
+        clear_existing=True,
+    )
+    assert pdf1.exists() and pdf1.stat().st_size > 500
+    assert len(list(temp_dir.glob("*.pdf"))) == 1
+
+    pdf2 = engine.generate_cover_letter_pdf(
+        body_text="Second letter body.",
+        job_title="Role Two",
+        company="Company Two",
+        output_dir=temp_dir,
+        language="tr",
+        clear_existing=True,
+    )
+    remaining_pdfs = list(temp_dir.glob("*.pdf"))
+    assert len(remaining_pdfs) == 1
+    assert remaining_pdfs[0].resolve() == pdf2.resolve()
+    assert not pdf1.exists()
+
+    removed = clear_temp_cover_letters(temp_dir)
+    assert removed == 1
+    assert list(temp_dir.glob("*.pdf")) == []
+    assert temp_dir.exists()

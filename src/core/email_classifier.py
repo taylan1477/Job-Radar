@@ -21,6 +21,8 @@ ALLOWED_STATUSES = {"Mülakat", "Reddedildi", "Başvuruldu", "İlgisiz"}
 
 REJECTION_PATTERNS = [
     # İngilizce
+    r"application_rejected",
+    r"decided not to go ahead",
     r"regret to inform",
     r"unfortunately",
     r"not moving forward",
@@ -52,7 +54,7 @@ INTERVIEW_PATTERNS = [
     r"schedule a time to chat",
     r"technical interview",
     r"coding challenge",
-    r"assessment",
+    r"(?:coding|technical|online|skills?)\s+assessment|complete (?:the|an|your) assessment|assessment (?:link|invitation|test)",
     r"codesignal",
     r"hackerrank",
     r"take-home",
@@ -99,6 +101,9 @@ class EmailClassifier:
 
     def __init__(self, generator: Optional[ApplicationGenerator] = None):
         self.generator = generator or ApplicationGenerator()
+        self.rate_limited_count = 0
+        self.llm_error_count = 0
+        self._llm_disabled_on_quota = False
 
     def classify_email(self, email_data: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -181,6 +186,9 @@ class EmailClassifier:
         """Gemini LLM kullanarak karmaşık e-postaları sınıflandırır (prompt injection izolasyonlu)."""
         if not self.generator.client:
             return None
+        if self._llm_disabled_on_quota:
+            self.rate_limited_count += 1
+            return None
 
         system_instruction = (
             "Sen bir iş başvurusu e-posta sınıflandırıcısısın. "
@@ -237,6 +245,14 @@ class EmailClassifier:
                     "extracted_company": clean_company
                 }
         except Exception as e:
-            logger.warning(f"LLM e-posta sınıflandırma hatası: {e}")
+            err_text = str(e)
+            if any(tok in err_text for tok in ("429", "RESOURCE_EXHAUSTED", "quota")):
+                self._llm_disabled_on_quota = True
+                self.rate_limited_count += 1
+                logger.debug("Gemini hız sınırına (429) ulaşıldı; kalan e-postalar için LLM devre dışı bırakıldı.")
+            else:
+                self.llm_error_count += 1
+                short_err = err_text.splitlines()[0][:120] if err_text else e.__class__.__name__
+                logger.warning(f"LLM sınıflandırma atlandı: {short_err}")
 
         return None

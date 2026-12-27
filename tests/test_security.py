@@ -6,7 +6,7 @@ import pytest
 
 from src.clients.sheets_client import _sanitize_cell_value, _make_hyperlink, update_job_status
 from src.clients.email_client import EmailClient
-from src.clients.easy_apply_client import is_valid_linkedin_url
+from src.clients.easy_apply_client import is_valid_linkedin_url, is_linkedin_job_url
 from src.core.cv_engine import CVEngine, _safe_href
 from src.core.email_classifier import EmailClassifier
 
@@ -100,6 +100,11 @@ def test_linkedin_url_validation():
     assert is_valid_linkedin_url("javascript:alert(1)") is False
     assert is_valid_linkedin_url("https://user@linkedin.com@evil.example/jobs") is False
     assert is_valid_linkedin_url("") is False
+
+    assert is_linkedin_job_url("https://www.linkedin.com/jobs/view/123456") is True
+    assert is_linkedin_job_url("https://tr.linkedin.com/jobs/view/654321") is True
+    assert is_linkedin_job_url("https://tr.linkedin.com/in/buket-kasap-261468221") is False
+    assert is_linkedin_job_url("https://www.linkedin.com/company/acme") is False
 
 
 def test_cv_engine_html_escaping_and_path_traversal(tmp_path, monkeypatch):

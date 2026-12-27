@@ -154,6 +154,9 @@ MAX_APPLICATIONS_PER_RUN = int(os.getenv("MAX_APPLICATIONS_PER_RUN", "15"))
 DAILY_EASY_APPLY_LIMIT = max(1, int(os.getenv("DAILY_EASY_APPLY_LIMIT", "35")))
 DAILY_EASY_APPLY_RESET_HOUR = int(os.getenv("DAILY_EASY_APPLY_RESET_HOUR", "11")) % 24
 EASY_APPLY_HISTORY_PATH = Path(os.getenv("EASY_APPLY_HISTORY_PATH", "easy_apply_history.json"))
+TEMP_COVER_LETTER_DIR = Path(
+    os.getenv("TEMP_COVER_LETTER_DIR", "cv_suite/temp_cover_letters")
+)
 CONFIRM_TIMEOUT_SECONDS = int(os.getenv("CONFIRM_TIMEOUT_SECONDS", "5"))
 _delay_min = max(0, int(os.getenv("APPLICATION_DELAY_MIN", "5")))
 _delay_max = max(_delay_min, int(os.getenv("APPLICATION_DELAY_MAX", "10")))

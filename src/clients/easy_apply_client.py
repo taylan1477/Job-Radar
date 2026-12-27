@@ -265,6 +265,13 @@ def is_valid_linkedin_url(url: str) -> bool:
     return host == "linkedin.com" or host.endswith(".linkedin.com")
 
 
+def is_linkedin_job_url(url: str) -> bool:
+    """URL'nin yalnızca LinkedIn iş ilanı (/jobs/view/) sayfası olduğunu doğrular (/in/ profillerini eler)."""
+    if not is_valid_linkedin_url(url):
+        return False
+    return "/jobs/view/" in urlparse(url.strip()).path.lower()
+
+
 def _canonical_linkedin_url(url: str) -> str:
     """Ülke alt alan adlarını (örn. tr.linkedin.com) doğrudan www.linkedin.com adresine çevirir."""
     raw = (url or "").strip()
@@ -276,6 +283,12 @@ def _canonical_linkedin_url(url: str) -> str:
     except Exception:
         pass
     return raw
+
+
+def _extract_linkedin_job_id(url: str) -> str:
+    """LinkedIn /jobs/view/... URL'sinden sayısal ilan ID'sini ayıklar."""
+    m = re.search(r"/jobs/view/(?:[^/?#]*-)?(\d+)", (url or "").lower())
+    return m.group(1) if m else ""
 
 
 def _find_label_for(dialog: Locator, el_id: str) -> Locator:
@@ -346,7 +359,7 @@ class LinkedInEasyApplyClient:
         """Kayıtlı oturum dosyasının varlığını kontrol eder."""
         return self.session_file.exists() and self.session_file.stat().st_size > 50
 
-    def _is_primary_action_element(self, el: Locator) -> bool:
+    def _is_primary_action_element(self, el: Locator, current_url: str = "") -> bool:
         """Benzer iş ilanları kartlarını eleyip yalnızca üst karttaki birincil aksiyon butonlarını doğrular."""
         try:
             if not el.is_visible():
@@ -356,7 +369,11 @@ class LinkedInEasyApplyClient:
                 return False
             href = (el.get_attribute("href") or "").lower()
             if "/jobs/view/" in href:
-                return False
+                page_url = current_url or (el.page.url if getattr(el, "page", None) else "")
+                href_id = _extract_linkedin_job_id(href)
+                cur_id = _extract_linkedin_job_id(page_url)
+                if not (href_id and cur_id and href_id == cur_id):
+                    return False
             txt = normalize_tr(el.inner_text() or "").strip()
             if len(txt) > 45:
                 return False
@@ -396,14 +413,19 @@ class LinkedInEasyApplyClient:
             }
 
         try:
-            page.locator(
+            action_loc = page.locator(
                 "button:has-text('Kolay'), button:has-text('Easy'), "
                 "a:has-text('Kolay'), a:has-text('Easy'), "
                 "button:has-text('Başvur'), a:has-text('Başvur'), "
                 "button:has-text('Apply'), a:has-text('Apply'), "
-                ".jobs-apply-button, #jobs-apply-button-id, .artdeco-inline-feedback, "
-                "text=/Başvuru gönderildi|Başvurunuz gönderildi|Application sent|Application submitted|Artık başvuru kabul etmiyor|No longer accepting applications/i"
-            ).first.wait_for(state="visible", timeout=7000)
+                ".jobs-apply-button, #jobs-apply-button-id, .artdeco-inline-feedback"
+            )
+            status_loc = page.locator(
+                "text=/Başvuru gönderildi|Başvurunuz gönderildi|Application sent|Application submitted|"
+                "Artık başvuru kabul etmiyor|Şu an başvuru kabul etmiyor|Başvuru kabul etmiyor|"
+                "No longer accepting applications|Not accepting applications/i"
+            )
+            action_loc.or_(status_loc).first.wait_for(state="visible", timeout=8000)
         except Exception:
             pass
         time.sleep(0.4)
@@ -425,7 +447,11 @@ class LinkedInEasyApplyClient:
         if any(phrase in body_text for phrase in [
             "artık başvuru kabul etmiyor",
             "artık başvuru kabul edilmiyor",
+            "şu an başvuru kabul etmiyor",
+            "başvuru kabul etmiyor",
+            "başvuru kabul edilmiyor",
             "no longer accepting applications",
+            "not accepting applications",
             "bu iş ilanı artık yayında değil",
             "bu iş ilanı kapandı",
         ]):
@@ -441,7 +467,7 @@ class LinkedInEasyApplyClient:
         )
         for sel in easy_apply_selectors:
             for el in page.locator(sel).all():
-                if not self._is_primary_action_element(el):
+                if not self._is_primary_action_element(el, current_url=page.url):
                     continue
                 try:
                     txt = normalize_tr(el.inner_text() or "")
@@ -477,7 +503,7 @@ class LinkedInEasyApplyClient:
 
         # Birincil harici başvuru kontrolü (aynı üst kart ve /jobs/view/ filtresiyle)
         for el in page.locator("a, button").all():
-            if not self._is_primary_action_element(el):
+            if not self._is_primary_action_element(el, current_url=page.url):
                 continue
             try:
                 txt = normalize_tr(el.inner_text() or "").strip()
@@ -562,10 +588,10 @@ class LinkedInEasyApplyClient:
                 total = len(jobs)
                 for idx, job in enumerate(jobs, 1):
                     link = str(job.get("link") or "").strip()
-                    if not is_valid_linkedin_url(link):
+                    if not is_linkedin_job_url(link):
                         counts["errors"] += 1
                         if on_result:
-                            on_result(job, {"status": "error", "reason": f"Geçersiz LinkedIn URL: {link}"})
+                            on_result(job, {"status": "error", "reason": f"Geçerli bir LinkedIn iş ilanı bağlantısı (/jobs/view/) değil: {link}"})
                         continue
 
                     try:
@@ -645,8 +671,8 @@ class LinkedInEasyApplyClient:
         cv_path: Özel/dinamik olarak seçilen CV dosyası yolu (belirtilmezse varsayılan CV kullanılır).
         allow_cv_upload: False ise yalnızca LinkedIn'de kayıtlı CV kartları seçilir, yeni dosya yüklenmez.
         """
-        if not is_valid_linkedin_url(job_url):
-            return {"success": False, "reason": f"Güvenlik: Geçersiz veya LinkedIn dışı URL reddedildi: {job_url}"}
+        if not is_linkedin_job_url(job_url):
+            return {"success": False, "reason": f"Geçerli bir LinkedIn iş ilanı bağlantısı (/jobs/view/) değil: {job_url}"}
 
         if not self.has_valid_session():
             return {"success": False, "reason": "LinkedIn oturumu (linkedin_state.json) bulunamadı. Lütfen önce giriş yapın."}
